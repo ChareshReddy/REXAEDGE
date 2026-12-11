@@ -52,15 +52,16 @@ This document provides a thorough audit of the RexaEdge application's ability to
   - Defined in `backend/schema/supabase.sql` (lines 19–34):
     `id`, `name`, `ashost`, `sysnr`, `client`, `lang` (default 'EN'), `environment` (`CHECK IN ('SANDBOX', 'DEV', 'QA', 'PROD')`), `router`, `gwserv`, `sap_username`, `sap_password_encrypted`, `is_active`, `created_at`, `updated_at`.
 * **Admin UI Capabilities**:
-  - Admin UI (`frontend/src/components/AdminView.jsx`) supports:
+  - Admin UI (`frontend/src/components/AdminView.jsx`) and `backend/routes/admin.js` manage admin-owned shared servers (`owner_type = 'admin'`):
     1. **Add Server** (`POST /api/admin/servers`)
     2. **Edit Server** (`PUT /api/admin/servers/:id`)
-    3. **Disable / Delete Server** (`DELETE /api/admin/servers/:id` or toggle `is_active`)
-  - **Test Connection**: The routes `POST /api/admin/servers/test-connection` and `POST /api/admin/servers/:id/test-connection` were intentionally removed and return 404 (`backend/test/sapConnectionTest.test.js:68–124`) to eliminate unmanaged synchronous connection hangs in the admin UI.
-* **User-Server Permissions**:
-  - Stored in table `public.user_server_permissions` (`backend/schema/supabase.sql:44–51`):
-    `id`, `user_id`, `server_id`, `granted_by`, `granted_at`.
-  - **Granularity**: The system currently provides **coarse binary server access**. In `backend/middleware/auth.js:122`, any user assigned to a server receives `req.serverAccessLevel = 'read_write'`. There is no schema or runtime enforcement for granular permissions (`display`, `validate`, `create`, `copy`, `delete`) per user per server.
+    3. **Disable / Delete Server** (`PATCH /api/admin/servers/:id/status`, `DELETE /api/admin/servers/:id` — blocked with `409` if background jobs are running, unassigns all users on delete)
+    4. **Test Connection** (`POST /api/admin/servers/test`, `POST /api/admin/servers/test-connection`, `POST /api/admin/servers/:id/test`)
+    5. **Assign / Revoke Users** (`GET/PUT/POST /api/admin/servers/:id/assignments`, `DELETE /api/admin/servers/:id/assignments/:userId`)
+* **User-Server Access Model**:
+  - **Admin-Managed Shared Servers**: Stored in `public.server_assignments` (`server_id`, `user_id`, `assigned_by`, `is_default`). Assigned users have **use-only access** under the server's stored SAP user (`Runs as SAP user <sap_username>`), cannot edit/delete/view credentials, and cannot pass test overrides.
+  - **Private User-Owned Servers**: Users create and manage personal servers (`owner_type = 'user'`) via `/api/servers`. Non-owners (including admins) get strict `404` isolation; admins see only read-only personal server counts per user.
+  - **Per-Action Permissions**: Removed intentionally; SAP's own authorizations for each server's configured SAP user apply.
 
 ---
 

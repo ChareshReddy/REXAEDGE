@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import {
   checkMaterialMaintenance,
@@ -13,8 +14,6 @@ import {
   setMockBomAlternatives,
   resetMockBomDataset
 } from '../services/sapGuiClient.js';
-import { TOOLS } from '../routes/chat.js';
-import { verifyAllToolsSafety } from '../config/riskLevels.js';
 import app from '../server.js';
 import http from 'http';
 
@@ -197,20 +196,8 @@ async function runTests() {
     assert.strictEqual(unextendedComp.status, 'NOT_EXTENDED');
     console.log('   ✓ Non-assembly BOM components are strictly checked and unextended items blocked');
 
-    // 11. CHAT TOOL INTEGRITY & STARTUP SAFETY CHECK
-    console.log('\n11. Testing Chat Tool Registration & Security Gate:');
-    const toolDef = TOOLS.find(t => t.function?.name === 'check_material_maintenance');
-    assert.ok(toolDef, 'check_material_maintenance tool must be registered in TOOLS');
-    assert.strictEqual(toolDef.type, 'function');
-    assert.strictEqual(toolDef.function.parameters.required.includes('plant'), true);
-
-    // Verify all tools pass the security integrity audit (Level 4 blocked, no autoExecute bypass)
-    const safetyPass = verifyAllToolsSafety(TOOLS);
-    assert.strictEqual(safetyPass, true);
-    console.log('   ✓ check_material_maintenance passes verifyAllToolsSafety and startup security audit');
-
     // 12. HTTP API ENDPOINT: POST /api/materials/check
-    console.log('\n12. Testing HTTP REST Endpoint POST /api/materials/check:');
+    console.log('\n11. Testing HTTP REST Endpoint POST /api/materials/check:');
     serverInstance = http.createServer(app);
     await new Promise((resolve) => {
       serverInstance.listen(0, () => {
@@ -224,6 +211,7 @@ async function runTests() {
       plant: '1000'
     });
 
+    ensureMockOwnedServer();
     const apiRes = await new Promise((resolve, reject) => {
       const req = http.request(
         {
@@ -231,11 +219,11 @@ async function runTests() {
           port: serverPort,
           path: '/api/materials/check',
           method: 'POST',
-          headers: {
+          headers: withServerHeaders({
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(postData),
             'Authorization': 'Bearer admin-test-token'
-          }
+          })
         },
         (res) => {
           let body = '';

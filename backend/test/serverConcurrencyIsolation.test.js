@@ -6,8 +6,10 @@ import {
   openRfcClient
 } from '../services/sapRfcClient.js';
 import { bomJobManager } from '../services/bomJobManager.js';
+import { ensureMockOwnedServer } from './helpers/testServerHelper.js';
 
 async function runConcurrencyIsolationTests() {
+  ensureMockOwnedServer();
   console.log('\n======================================================');
   console.log('  TEST: SERVER CONCURRENCY ISOLATION & MULTI-USER SAFETY');
   console.log('======================================================\n');
@@ -62,7 +64,7 @@ async function runConcurrencyIsolationTests() {
   );
   assert.throws(
     () => getRfcConnectionParams({}),
-    /No SAP credentials configured for this server/,
+    /(No SAP credentials configured for this server|Called without a resolved SAP server context)/,
     'Calling getRfcConnectionParams without explicit server context must throw rather than falling back to global state'
   );
   console.log('   ✓ Global active server state successfully removed; empty context throws cleanly');
@@ -71,12 +73,12 @@ async function runConcurrencyIsolationTests() {
   console.log('\n2. Testing 2 interleaved requests targeting Server A and Server B:');
   async function handleReq1() {
     await new Promise((r) => setTimeout(r, 40));
-    const client = await openRfcClient({ server: serverA }, CapturingClient);
+    const client = await openRfcClient(serverA, CapturingClient);
     return client.params;
   }
   async function handleReq2() {
     await new Promise((r) => setTimeout(r, 10));
-    const client = await openRfcClient({ server: serverB }, CapturingClient);
+    const client = await openRfcClient(serverB, CapturingClient);
     return client.params;
   }
 
@@ -98,7 +100,7 @@ async function runConcurrencyIsolationTests() {
     promises.push(
       (async () => {
         await new Promise((r) => setTimeout(r, delay));
-        const client = await openRfcClient({ server: target }, CapturingClient);
+        const client = await openRfcClient(target, CapturingClient);
         assert.strictEqual(
           client.params.ashost,
           target.ashost,
@@ -142,23 +144,23 @@ async function runConcurrencyIsolationTests() {
   });
 
   // Verify Alice can fetch her job, but Bob cannot fetch Alice's job
-  const aliceView = bomJobManager.getJob(jobA.jobId, userA);
+  const aliceView = await bomJobManager.getJob(jobA.jobId, userA);
   assert.strictEqual(aliceView.jobId, jobA.jobId);
   assert.strictEqual(aliceView.userId, userA.id);
 
-  assert.throws(
-    () => bomJobManager.getJob(jobA.jobId, userB),
-    /Forbidden/,
+  await assert.rejects(
+    async () => await bomJobManager.getJob(jobA.jobId, userB),
+    /not found|Forbidden/i,
     'Bob must be forbidden from accessing Alice\'s job summary'
   );
 
-  const bobView = bomJobManager.getJob(jobB.jobId, userB);
+  const bobView = await bomJobManager.getJob(jobB.jobId, userB);
   assert.strictEqual(bobView.jobId, jobB.jobId);
   assert.strictEqual(bobView.userId, userB.id);
 
-  assert.throws(
-    () => bomJobManager.getJob(jobB.jobId, userA),
-    /Forbidden/,
+  await assert.rejects(
+    async () => await bomJobManager.getJob(jobB.jobId, userA),
+    /not found|Forbidden/i,
     'Alice must be forbidden from accessing Bob\'s job summary'
   );
 

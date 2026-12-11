@@ -2,6 +2,7 @@
  * Shared Non-React Utility Functions for Bulk BOM Processing
  * Handles normalization, filtering, counts, merging, and group resolution.
  */
+import { sortBomComponents, assignSequentialBomItemNumbers } from '../../../shared/bomItemUtils.js';
 
 /**
  * Single source of truth for classifying any BOM object or BOM group.
@@ -216,14 +217,21 @@ export function mergeValidationIntoBoms(originalBoms = [], validationResults = [
     const origComponents = Array.isArray(origBom.components) ? origBom.components : [];
     const resComponents = Array.isArray(result.components) ? result.components : [];
 
-    const mergedComponents = origComponents.map((comp, cIdx) => {
+    const mergedRaw = origComponents.map((comp, cIdx) => {
       const match = resComponents.find((r) => String(r.rowNum || '') === String(comp.rowNum || '')) || resComponents[cIdx] || {};
       return {
         ...comp,
         unit: match.unit || comp.unit || '',
-        itemNo: match.itemNo || comp.itemNo || String((cIdx + 1) * 10).padStart(4, '0')
+        itemNo: match.itemNo || comp.itemNo || ''
       };
     });
+    const seqAssign = assignSequentialBomItemNumbers({ newItems: mergedRaw });
+    const mergedComponents = sortBomComponents(
+      mergedRaw.map((c, cIdx) => ({
+        ...c,
+        itemNo: c.itemNo || seqAssign.items[cIdx] || ''
+      }))
+    );
 
     return {
       ...origBom,

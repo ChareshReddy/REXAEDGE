@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import app from '../server.js';
@@ -12,9 +13,10 @@ let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
-    const reqHeaders = { 'Authorization': 'Bearer admin-test-token', ...headers };
+    const reqHeaders = withServerHeaders({ 'Authorization': 'Bearer admin-test-token', ...headers });
 
     if (body) {
       reqHeaders['Content-Type'] = 'application/json';
@@ -171,26 +173,23 @@ async function runDeleteBomVerificationTests() {
     );
     console.log('   ✓ Direct deleteBomViaGui rejected Alt 9 with ALTERNATIVE_NOT_FOUND and clear error');
 
-    // HTTP Chat / Structured Form call
-    const httpDelete9Res = await makeRequest('POST', '/api/chat', {
-      actionType: 'delete_bom',
-      deleteBomParams: {
-        material: testMaterial,
-        plant: testPlant,
-        alternativeBom: '9',
-        bomUsage: testUsage
-      }
+    // HTTP form submission: the Delete BOM review step (POST /api/bom/delete/preview)
+    const httpDelete9Res = await makeRequest('POST', '/api/bom/delete/preview', {
+      material: testMaterial,
+      plant: testPlant,
+      alternativeBom: '9',
+      bomUsage: testUsage
     }, authHeaders);
 
     assert.strictEqual(httpDelete9Res.status, 200);
-    assert.strictEqual(httpDelete9Res.data.error, true);
-    assert.strictEqual(httpDelete9Res.data.proposedAction, null, 'No action proposal must be created for non-existent alternative');
+    assert.strictEqual(httpDelete9Res.data.success, false);
+    assert.ok(!httpDelete9Res.data.proposedAction, 'No proposal must be returned for a non-existent alternative');
     assert.match(
-      httpDelete9Res.data.reply,
+      httpDelete9Res.data.message,
       /Alternative BOM 9 does not exist/i,
       'HTTP response must report "Alternative BOM 9 does not exist."'
     );
-    console.log('   ✓ HTTP structured submission rejected Alt 9 without creating pending action proposal');
+    console.log('   ✓ Delete review step rejected Alt 9 without returning a proposal');
 
     // Verify nothing was deleted: CS03 must still have Alt 1-6
     const cs03After9Attempt = await verifyBomInCs03({

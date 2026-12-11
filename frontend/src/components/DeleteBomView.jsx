@@ -1,4 +1,5 @@
 import SingleBulkSwitch from './layout/SingleBulkSwitch';
+import useReportBusy from '../hooks/useReportBusy';
 import { getBreadcrumbTrail } from '@shared/breadcrumbs.js';
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -16,9 +17,10 @@ import DeleteBomForm from './DeleteBomForm';
 import ConfirmationCard from './ConfirmationCard';
 import FioriPageHeader from './FioriPageHeader';
 import { PageContainer } from './layout';
-import { sendChatMessage, confirmChatAction, cancelChatAction } from '../services/api';
+import { previewDeleteBom, deleteBom } from '../services/api';
 import activityTracker from '../services/activityTracker';
 import { useToast } from '../context/ToastContext';
+import { useStepBackHistory } from '../context/RouterContext';
 import { extractErrorInfo } from '../utils/friendlyError';
 
 export default function DeleteBomView({
@@ -26,7 +28,8 @@ export default function DeleteBomView({
   onBack,
   onNavigateBom,
   onNavigateProducts,
-  onNavigateHome
+  onNavigateHome,
+  onBusyChange
 }) {
   const toast = useToast();
   const [proposedAction, setProposedAction] = useState(null);
@@ -44,6 +47,7 @@ export default function DeleteBomView({
     }
   };
   const [isSubmitting, setIsSubmitting] = useState(false);
+  useReportBusy(actionStatus === 'executing' || isSubmitting, onBusyChange);
   const [lastSubmittedForm, setLastSubmittedForm] = useState(null);
 
   useEffect(() => {
@@ -88,32 +92,25 @@ export default function DeleteBomView({
     setIsSubmitting(true);
     setLastSubmittedForm(formData);
 
-    const summaryText = `Delete BOM for Material ${formData.material} in plant ${formData.plant} (Alternative BOM ${formData.alternativeBom}, Usage ${formData.bomUsage})`;
-
     try {
-      const response = await sendChatMessage(
-        summaryText,
-        [],
-        systemKey,
-        { actionType: 'delete_bom', deleteBomParams: formData },
-        { signal: controller.signal }
-      );
+      // Checks the BOM exists and returns the proposal to review; nothing is deleted yet
+      const response = await previewDeleteBom(formData, { signal: controller.signal });
+      if (controller.signal.aborted) return;
 
-      if (response.error) {
-        setErrorMessage(response.reply || response.error || 'Failed to generate Delete BOM proposal.');
+      if (!response?.success) {
+        setErrorMessage(response?.message || 'Failed to generate Delete BOM proposal.');
       } else if (response.proposedAction) {
         setProposedAction(response.proposedAction);
         setActionStatus('pending');
       } else {
-        setErrorMessage(response.reply || 'Unexpected response from SAP.');
+        setErrorMessage(response.message || 'Unexpected response from SAP.');
       }
-      if (controller.signal.aborted) return;
     } catch (err) {
       if (controller.signal.aborted || err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || err.name === 'AbortError') {
         return;
       }
       console.error('Error proposing Delete BOM:', err);
-      const text = err.response?.data?.reply || err.response?.data?.error || err.message || 'Unable to submit Delete BOM request.';
+      const text = err.response?.data?.message || err.response?.data?.error || err.message || 'Unable to submit Delete BOM request.';
       setErrorMessage(text, err);
     } finally {
       if (!controller.signal.aborted) {
@@ -125,38 +122,42 @@ export default function DeleteBomView({
     }
   };
 
-  const handleConfirmAction = async (actionId, options = {}) => {
+  const handleConfirmAction = async () => {
     setActionStatus('executing');
     setErrorMessage('');
 
+    const payload = proposedAction?.payload || {};
+
     try {
-      const response = await confirmChatAction(actionId, {
-        ...options,
-        systemKey
+      // Runs the reviewed delete through /api/bom/delete (BOM lock + activity log)
+      const response = await deleteBom({
+        material: payload.material,
+        plant: payload.plant,
+        bomUsage: payload.bomUsage || '1',
+        alternativeBom: payload.alternativeBom || '1'
       });
 
-      if (response.error) {
+      if (!response?.success) {
         setActionStatus('failed');
-        setErrorMessage(response.reply || response.error || 'Delete BOM execution failed.');
+        setErrorMessage(response?.message || 'Delete BOM execution failed.');
       } else {
         setActionStatus('confirmed');
-        setExecutionResult(response);
+        setExecutionResult({
+          ...response,
+          reply: response.message || `Deleted BOM for ${payload.material} in plant ${payload.plant}.`
+        });
         toast.success('BOM deleted successfully in SAP.');
       }
     } catch (err) {
       console.error('Error confirming Delete BOM:', err);
       setActionStatus('failed');
-      const text = err.response?.data?.reply || err.response?.data?.error || err.message || 'Failed to execute Delete BOM action.';
+      const text = err.response?.data?.message || err.response?.data?.error || err.message || 'Failed to execute Delete BOM action.';
       setErrorMessage(text, err);
     }
   };
 
-  const handleCancelAction = async (actionId) => {
-    try {
-      await cancelChatAction(actionId);
-    } catch {
-      // Ignore cancel network error
-    }
+  const handleCancelAction = () => {
+    // Nothing is held on the server for a proposal, so cancelling is local only
     setProposedAction(null);
     setActionStatus('cancelled');
     setLastSubmittedForm(null);
@@ -170,6 +171,14 @@ export default function DeleteBomView({
     setLastSubmittedForm(null);
   };
 
+  const isStep2 = Boolean(proposedAction || executionResult);
+  const handleBackToStep1 = useStepBackHistory(isStep2, () => {
+    setProposedAction(null);
+    setActionStatus('pending');
+    setExecutionResult(null);
+    setErrorMessage('');
+  });
+
   return (
     <div className="fiori-app-view-root sap-page-viewport">
       {/* Full-Width SAP Fiori Horizon Page Header */}
@@ -178,7 +187,10 @@ export default function DeleteBomView({
         extraTitleContent={<SingleBulkSwitch operation="delete" mode="single" />}
         subtitle="Safely delete specific BOM alternatives in SAP with confirmation."
         onBack={onBack}
+        backHandler={isStep2 ? handleBackToStep1 : null}
+        backAriaLabel={isStep2 ? 'Back to delete form' : 'Back to Delete BOM'}
         backTitle="Back to Bill of Materials"
+        isLocked={isSubmitting || actionStatus === 'executing'}
         systemKey={systemKey}
         breadcrumbs={getBreadcrumbTrail('delete_bom', { onNavigateHome, onNavigateProducts, onNavigateBom: onNavigateBom || onBack, onBack }, { isLocked: isSubmitting || actionStatus === 'executing' })}
       />
@@ -195,11 +207,11 @@ export default function DeleteBomView({
                     width: '100%',
                     textAlign: 'center',
                     padding: '36px 20px',
-                    borderRadius: 'var(--sap-radius)',
+                    borderRadius: 'var(--radius-md)',
                     border: '1px solid var(--sap-border)'
                   }}
                 >
-                  <Loader2 size={36} className="sap-spin" style={{ color: 'var(--sap-primary, #0a6ed1)', marginBottom: 14 }} />
+                  <Loader2 size={36} className="sap-spin" style={{ color: 'var(--sap-primary)', marginBottom: 14 }} />
                   <h4 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--sap-text)', margin: '0 0 6px' }}>
                     Verifying BOM Existence in SAP...
                   </h4>
@@ -234,9 +246,9 @@ export default function DeleteBomView({
           {proposedAction && !executionResult && (
             <div className="sap-proposal-view-section" style={{ maxWidth: 960, width: '100%', margin: '0 auto' }}>
               <div className="sap-proposal-header-card">
-                <ShieldCheck size={20} color="var(--color-primary, #02579A)" style={{ flexShrink: 0 }} />
+                <ShieldCheck size={20} color="var(--color-primary, var(--color-blue-600))" style={{ flexShrink: 0 }} />
                 <div>
-                  <h4>Human Confirmation Gate: Confirm Permanent BOM Deletion</h4>
+                  <h4>Review before deleting: this cannot be undone</h4>
                   <p>Deleting a BOM removes the alternative from SAP master records. Review carefully before confirming.</p>
                 </div>
               </div>

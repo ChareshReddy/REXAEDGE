@@ -57,6 +57,13 @@ export const BOM_APP_LIST = Object.freeze([
     implies: ['bom.display']
   },
   {
+    key: 'bom.change',
+    label: 'Change BOM',
+    shortName: 'Change',
+    description: 'Change existing Bills of Materials in SAP (implies Display).',
+    implies: ['bom.display']
+  },
+  {
     key: 'bom.delete',
     label: 'Delete BOM',
     shortName: 'Delete',
@@ -75,11 +82,11 @@ export const MODULE_REGISTRY = [
     group: 'Production Planning',
     desc: 'Create, copy, change, display and delete BOMs',
     iconName: 'Layers',
-    kpiNum: '5',
+    kpiNum: '6',
     kpiLabel: 'features',
     subView: 'bom_operations',
     // The specific UI actions / route tabs that belong to this module:
-    actions: ['create_bom', 'bulk_create_bom', 'copy_bom', 'bulk_bom', 'delete_bom', 'bom_explorer', 'validate_bom'],
+    actions: ['create_bom', 'bulk_create_bom', 'copy_bom', 'bulk_bom', 'change_bom', 'delete_bom', 'bom_explorer', 'validate_bom'],
     apps: BOM_APP_LIST,
     subApps: [
       {
@@ -89,6 +96,8 @@ export const MODULE_REGISTRY = [
         iconName: 'FolderPlus',
         isGroup: true,
         subView: 'bom_create_operations',
+        intent: 'build',
+        hubDesc: 'New BOM header and components.',
         children: [
           {
             id: 'create',
@@ -113,6 +122,8 @@ export const MODULE_REGISTRY = [
         iconName: 'Files',
         isGroup: true,
         subView: 'bom_copy_operations',
+        intent: 'build',
+        hubDesc: 'Copy to another plant or alternative, with sub-assemblies.',
         children: [
           {
             id: 'copy',
@@ -131,18 +142,31 @@ export const MODULE_REGISTRY = [
         ]
       },
       {
+        id: 'change',
+        title: 'Change BOM',
+        desc: 'Change existing BOM header and components',
+        iconName: 'FileEdit',
+        action: 'change_bom',
+        intent: 'build',
+        hubDesc: 'Edit header, quantities and items of an existing BOM.'
+      },
+      {
         id: 'display',
         title: 'Display BOM',
         desc: 'Read BOM header and components',
         iconName: 'Eye',
-        action: 'bom_explorer'
+        action: 'bom_explorer',
+        intent: 'lookup',
+        hubDesc: 'Header, components and the multi-level structure.'
       },
       {
         id: 'validate',
         title: 'Validate BOM',
         desc: 'Pre-flight validation of material and BOM in SAP',
         iconName: 'ShieldCheck',
-        action: 'validate_bom'
+        action: 'validate_bom',
+        intent: 'lookup',
+        hubDesc: 'Check material and BOM readiness before you write.'
       },
       {
         id: 'delete',
@@ -150,7 +174,9 @@ export const MODULE_REGISTRY = [
         desc: 'Delete a BOM (confirmation required)',
         iconName: 'Trash2',
         danger: true,
-        action: 'delete_bom'
+        action: 'delete_bom',
+        intent: 'remove',
+        hubDesc: 'Deletes the BOM in SAP after pre-checks and your confirmation.'
       }
     ]
   },
@@ -343,6 +369,7 @@ export function getAppKeyForAction(action) {
   if (!action) return null;
   if (action === 'create_bom' || action === 'bulk_create_bom') return 'bom.create';
   if (action === 'copy_bom' || action === 'bulk_bom') return 'bom.copy';
+  if (action === 'change_bom') return 'bom.change';
   if (action === 'delete_bom') return 'bom.delete';
   if (action === 'bom_explorer') return 'bom.display';
   if (action === 'validate_bom') return 'bom.validate';
@@ -356,6 +383,7 @@ export function getAppKeyForCard(card) {
   if (!card) return null;
   if (card.id === 'create_group' || card.id === 'create' || card.id === 'bulk_create') return 'bom.create';
   if (card.id === 'copy_group' || card.id === 'copy' || card.id === 'bulk') return 'bom.copy';
+  if (card.id === 'change') return 'bom.change';
   if (card.id === 'delete') return 'bom.delete';
   if (card.id === 'display') return 'bom.display';
   if (card.id === 'validate') return 'bom.validate';

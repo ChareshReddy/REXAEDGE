@@ -16,10 +16,11 @@ console.log('============================================================');
 
 // Test 1: Field rule metadata existence
 console.log('Test 1: Check rule keys and limits...');
-assert.strictEqual(FIELD_RULES.material.minLength, 8);
-assert.strictEqual(FIELD_RULES.material.maxLength, 19);
-assert.strictEqual(FIELD_RULES.component.minLength, 8);
-assert.strictEqual(FIELD_RULES.component.maxLength, 19);
+// SAP accepts material numbers of any length up to 40 (S/4HANA MATNR): no minimum
+assert.strictEqual(FIELD_RULES.material.minLength, undefined);
+assert.strictEqual(FIELD_RULES.material.maxLength, 40);
+assert.strictEqual(FIELD_RULES.component.minLength, undefined);
+assert.strictEqual(FIELD_RULES.component.maxLength, 40);
 assert.strictEqual(FIELD_RULES.plant.maxLength, 4);
 assert.strictEqual(FIELD_RULES.storageLocation.maxLength, 4);
 assert.strictEqual(FIELD_RULES.bomUsage.maxLength, 1);
@@ -66,10 +67,10 @@ console.log('   ✓ Quantity 13 digits and 3 decimals validation passed');
 // Test 5: validateField helper function
 console.log('Test 5: validateField function behavior...');
 // Material min/max
-assert.strictEqual(validateField('material', 'A1BH02', true).valid, false); // Length 6 < 8
+assert.strictEqual(validateField('material', 'FG123', true).valid, true); // Short numbers are valid in SAP
 assert.strictEqual(validateField('material', 'A1BH0214C', true).valid, true); // Length 9
-assert.strictEqual(validateField('material', '1234567890123456789', true).valid, true); // Length 19
-assert.strictEqual(validateField('material', '12345678901234567890', true).valid, false); // Length 20
+assert.strictEqual(validateField('material', 'M'.repeat(40), true).valid, true); // Length 40
+assert.strictEqual(validateField('material', 'M'.repeat(41), true).valid, false); // Length 41
 
 // Empty optional stays valid
 assert.strictEqual(validateField('altText', '', false).valid, true);

@@ -1,0 +1,338 @@
+/* ============================================================================
+   REXAEDGE MODULE PAGE — operations cards grouped by intent + side panel
+   Scoped strictly under .rx-hub. Every value comes from tokens.css.
+   ============================================================================ */
+
+.rx-hub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-24);
+  font-family: var(--font-sans);
+  color: var(--color-text);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.rx-hub .rx-hub-main {
+  flex: 999 1 34rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+}
+
+.rx-hub .rx-hub-aside {
+  flex: 1 1 18rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+}
+
+.rx-hub .rx-hub-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.rx-hub .rx-hub-empty {
+  padding: var(--space-20) var(--space-16);
+  font-size: var(--font-size-14);
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.rx-hub .rx-hub-card-head {
+  min-height: var(--size-card-header-height);
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: 0 var(--space-16);
+  background: var(--card-header-bg);
+  border-bottom: 1px solid var(--card-header-border);
+}
+
+.rx-hub .rx-hub-card-title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+}
+
+.rx-hub .rx-hub-card-hint {
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+}
+
+/* Operation groups */
+.rx-hub .rx-hub-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.rx-hub .rx-hub-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-10);
+  padding: 0 var(--space-4);
+}
+
+.rx-hub .rx-hub-group-title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+}
+
+.rx-hub .rx-hub-group-hint {
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-regular);
+}
+
+/* Operation cards responsive grid: 3 columns on desktop, 1 column on phone and tablet */
+.rx-hub .rx-hub-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-16);
+  align-items: stretch;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 1024px) {
+  .rx-hub .rx-hub-card-grid {
+    grid-template-columns: 1fr;
+    gap: var(--space-16);
+  }
+}
+
+/* Operation cards */
+.rx-hub .rx-hub-op-card {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-20);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  text-align: left;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.rx-hub .rx-hub-op-card:hover {
+  border-color: var(--color-blue-400);
+}
+
+.rx-hub .rx-hub-op-card-danger:hover {
+  border-color: var(--color-danger-border);
+}
+
+/* Top Row: Icon Badge (left) and Destructive Badge (right) */
+.rx-hub .rx-hub-op-top-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: var(--space-14);
+}
+
+.rx-hub .rx-hub-op-icon {
+  width: var(--space-48);
+  height: var(--space-48);
+  min-width: var(--space-48);
+  min-height: var(--space-48);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--color-blue-600);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.rx-hub .rx-hub-op-card:hover .rx-hub-op-icon {
+  background-color: var(--color-blue-100);
+  border-color: var(--color-blue-400);
+}
+
+.rx-hub .rx-hub-op-icon-danger {
+  background-color: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
+}
+
+.rx-hub .rx-hub-op-card:hover .rx-hub-op-icon-danger {
+  background-color: var(--color-danger-bg);
+  border-color: var(--color-danger);
+}
+
+.rx-hub .rx-hub-destructive-badge {
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-full);
+  padding: var(--space-2) var(--space-8);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-normal);
+  flex-shrink: 0;
+}
+
+/* Card Body */
+.rx-hub .rx-hub-op-body {
+  flex: 1 1 auto;
+  width: 100%;
+  margin-bottom: var(--space-16);
+}
+
+.rx-hub .rx-hub-op-title {
+  font-size: var(--font-size-18);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+  margin: 0 0 var(--space-6) 0;
+  line-height: var(--line-height-tight);
+}
+
+.rx-hub .rx-hub-op-desc {
+  font-size: var(--font-size-14);
+  color: var(--color-text-secondary);
+  line-height: var(--line-height-normal);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Card Actions */
+.rx-hub .rx-hub-op-actions {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  width: 100%;
+}
+
+.rx-hub .rx-hub-btn-danger {
+  color: var(--color-danger);
+  background: var(--color-surface);
+  border: 1px solid var(--color-danger-border);
+}
+
+.rx-hub .rx-hub-btn-danger:hover {
+  color: var(--color-danger-strong);
+  background: var(--color-danger-bg);
+}
+
+/* Side panel */
+.rx-hub .rx-hub-side-empty {
+  margin: 0;
+  padding: var(--space-16);
+  font-size: var(--font-size-13);
+  color: var(--color-text-secondary);
+}
+
+.rx-hub .rx-hub-recent {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rx-hub .rx-hub-recent-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-12) var(--space-16);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.rx-hub .rx-hub-recent-top {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.rx-hub .rx-hub-recent-material {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+.rx-hub .rx-hub-recent-time,
+.rx-hub .rx-hub-recent-meta {
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+}
+
+.rx-hub .rx-hub-side-foot {
+  padding: var(--space-10) var(--space-16);
+}
+
+.rx-hub .rx-hub-link {
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-blue-600);
+  cursor: pointer;
+}
+
+.rx-hub .rx-hub-link:hover {
+  color: var(--color-navy-900);
+  text-decoration: underline;
+}
+
+.rx-hub .rx-hub-link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.rx-hub .rx-hub-templates {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-8);
+  padding: var(--space-12) var(--space-16);
+}
+
+.rx-hub .rx-hub-templates .rx-btn {
+  justify-content: flex-start;
+}
+
+.rx-hub .rx-hub-note {
+  padding: var(--space-12) var(--space-16);
+  background: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
+  border-radius: var(--radius-lg);
+}
+
+.rx-hub .rx-hub-note-title {
+  margin: 0 0 var(--space-6);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-blue-700);
+}
+
+.rx-hub .rx-hub-note-list {
+  margin: 0;
+  padding-left: var(--space-16);
+  font-size: var(--font-size-13);
+  line-height: var(--line-height-relaxed);
+  color: var(--color-text);
+}

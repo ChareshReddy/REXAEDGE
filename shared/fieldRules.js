@@ -13,16 +13,16 @@ export const FIELD_RULES = Object.freeze({
   material: {
     key: 'material',
     label: 'Material',
-    minLength: 8,
-    maxLength: 19,
-    message: 'Material must be 8 to 19 characters'
+    // SAP accepts any length up to 40 characters (S/4HANA MATNR); no minimum
+    maxLength: 40,
+    message: 'Material must not exceed 40 characters'
   },
   component: {
     key: 'component',
     label: 'Component',
-    minLength: 8,
-    maxLength: 19,
-    message: 'Component must be 8 to 19 characters'
+    // SAP accepts any length up to 40 characters (S/4HANA MATNR); no minimum
+    maxLength: 40,
+    message: 'Component must not exceed 40 characters'
   },
   plant: {
     key: 'plant',

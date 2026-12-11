@@ -39,7 +39,8 @@ test.describe('F4 Popups, Operation Card Hover, and Command Palette Suite', () =
   // =========================================================================
   test('Operation Card Hover: icon tile blue-100, icon blue-600, contrast >= 3:1 @shots', async ({ page }) => {
     await setupMocks(page, { authenticated: true, role: 'admin' });
-    await page.goto('/products/bom', { waitUntil: 'networkidle' });
+    // The BOM hub now lists rows; the Create BOM group page still uses operation cards
+    await page.goto('/products/bom/create', { waitUntil: 'networkidle' });
 
     const firstCard = page.locator('.fiori-op-card').first();
     await expect(firstCard).toBeVisible();

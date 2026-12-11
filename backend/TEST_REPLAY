@@ -1,0 +1,31 @@
+                                        	0000	T	CS02                                                                                                                                	BS AA X   J
+SAPLCSDI                                	0100	X	                                                                                                                                    	
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29N-STLAL
+                                        	0000	 	BDC_OKCODE                                                                                                                          	/00
+                                        	0000	 	RC29N-MATNR                                                                                                                         	A1BH0214C
+                                        	0000	 	RC29N-WERKS                                                                                                                         	1012
+                                        	0000	 	RC29N-STLAN                                                                                                                         	1
+                                        	0000	 	RC29N-STLAL                                                                                                                         	30
+                                        	0000	 	RC29N-DATUV                                                                                                                         	23.11.2026
+SAPLCSDI                                	0150	X	                                                                                                                                    	
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29P-MENGE(01)
+                                        	0000	 	BDC_OKCODE                                                                                                                          	=SETP
+SAPLCSDI                                	0708	X	                                                                                                                                    	
+                                        	0000	 	BDC_OKCODE                                                                                                                          	=CLWI
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29P-SELPO
+                                        	0000	 	RC29P-SELPO                                                                                                                         	0120
+SAPLCSDI                                	0150	X	                                                                                                                                    	
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29P-AUSKZ(01)
+                                        	0000	 	BDC_OKCODE                                                                                                                          	=/CS
+                                        	0000	 	RC29P-AUSKZ(01)                                                                                                                     	X
+SAPLCSDI                                	2130	X	                                                                                                                                    	
+                                        	0000	 	BDC_OKCODE                                                                                                                          	=PDAT
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29P-MEINS
+                                        	0000	 	RC29P-IDNRK                                                                                                                         	PPBH0001C
+                                        	0000	 	RC29P-MENGE                                                                                                                         	100
+                                        	0000	 	RC29P-MEINS                                                                                                                         	EA
+SAPLCSDI                                	2130	X	                                                                                                                                    	
+                                        	0000	 	BDC_OKCODE                                                                                                                          	=FCBU
+                                        	0000	 	BDC_CURSOR                                                                                                                          	RC29P-LGORT
+                                        	0000	 	RC29P-POTX1                                                                                                                         	text
+                                        	0000	 	RC29P-LGORT                                                                                                                         	ST01

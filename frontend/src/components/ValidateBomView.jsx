@@ -5,6 +5,7 @@ import {
   Search,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   ChevronLeft,
   Layers,
   Factory,
@@ -12,12 +13,15 @@ import {
   X
 } from 'lucide-react';
 import { validateSourceBom } from '../services/api';
+import { readableMessage } from '../utils/readableMessage.js';
 import activityTracker from '../services/activityTracker';
 import { useToast } from '../context/ToastContext';
+import { useStepBackHistory } from '../context/RouterContext';
 import { extractErrorInfo } from '../utils/friendlyError';
 import FioriPageHeader from './FioriPageHeader';
 import ValueHelpInput from './ValueHelpInput';
 import { FormSection, FormGrid, FormActions } from './ui/form-layout';
+import { Alert, AlertTitle, AlertDescription } from './ui/alert';
 import { FieldWrapper } from './ui/FieldWrapper';
 import { Input } from './ui/input';
 import { PageContainer } from './layout';
@@ -143,32 +147,31 @@ export default function ValidateBomView({
       missing.push(altRes.error);
     }
 
-    // Check existence if format passed
-    if (!errors.material && formData.material.trim()) {
-      const existRes = await checkFieldExistence({
-        kind: 'material',
-        value: formData.material.trim(),
-        plant: formData.plant,
-        serverId: systemKey
-      });
-      if (!existRes.valid && existRes.error) {
-        errors.material = existRes.error;
-        missing.push(existRes.error);
-      }
+    // Show progress at once: the existence checks below already talk to SAP
+    setIsLoading(true);
+    setErrorMsg('');
+    setResult(null);
+
+    // Check existence if format passed (material and plant in parallel; each gives up after a short wait)
+    const [matExist, plantExist] = await Promise.all([
+      !errors.material && formData.material.trim()
+        ? checkFieldExistence({ kind: 'material', value: formData.material.trim(), plant: formData.plant, serverId: systemKey })
+        : null,
+      !errors.plant && formData.plant.trim()
+        ? checkFieldExistence({ kind: 'plant', value: formData.plant.trim(), serverId: systemKey })
+        : null
+    ]);
+    if (matExist && !matExist.valid && matExist.error) {
+      errors.material = matExist.error;
+      missing.push(matExist.error);
     }
-    if (!errors.plant && formData.plant.trim()) {
-      const existRes = await checkFieldExistence({
-        kind: 'plant',
-        value: formData.plant.trim(),
-        serverId: systemKey
-      });
-      if (!existRes.valid && existRes.error) {
-        errors.plant = existRes.error;
-        missing.push(existRes.error);
-      }
+    if (plantExist && !plantExist.valid && plantExist.error) {
+      errors.plant = plantExist.error;
+      missing.push(plantExist.error);
     }
 
     if (missing.length > 0) {
+      setIsLoading(false);
       setFieldErrors(errors);
       toast.error('Please fill in valid required fields', { messages: missing });
       if (errors.material) document.getElementById('valMaterial')?.focus();
@@ -177,9 +180,6 @@ export default function ValidateBomView({
     }
 
     setFieldErrors({});
-    setIsLoading(true);
-    setErrorMsg('');
-    setResult(null);
 
     try {
       const res = await validateSourceBom({
@@ -190,7 +190,7 @@ export default function ValidateBomView({
       });
       setResult(res);
       if (!res.success) {
-        setErrorMsg(res.message || 'BOM validation returned errors.');
+        setErrorMsg(readableMessage(res.message) || 'BOM validation returned errors.');
       }
     } catch (err) {
       console.error('BOM validation error:', err);
@@ -217,6 +217,12 @@ export default function ValidateBomView({
     setErrorMsg('');
   };
 
+  const hasResult = Boolean(result);
+  const handleBackToForm = useStepBackHistory(hasResult, () => {
+    setResult(null);
+    setErrorMsg('');
+  });
+
   return (
     <div className="fiori-app-view-root sap-page-viewport">
       {/* Full-Width SAP Fiori Horizon Page Header */}
@@ -224,7 +230,10 @@ export default function ValidateBomView({
         title="Validate BOM"
         subtitle="Check that a material and its BOM are ready in SAP before you create or copy."
         onBack={onBack}
+        backHandler={hasResult ? handleBackToForm : null}
+        backAriaLabel={hasResult ? 'Back to search form' : 'Back to BOM management'}
         backTitle="Back to Bill of Materials"
+        isLocked={isLoading}
         systemKey={systemKey}
         breadcrumbs={getBreadcrumbTrail('validate_bom', { onNavigateHome, onNavigateProducts, onNavigateBom: onNavigateBom || onBack, onBack }, { isLocked: isLoading })}
       />
@@ -366,31 +375,60 @@ export default function ValidateBomView({
                 </form>
               </FormSection>
 
+              {/* Validation failed: say what is wrong on the page, not only in a passing popup */}
+              {!isLoading && errorMsg && !(result && result.success) && (
+                <Alert variant="destructive" className="rx-validate-error" data-testid="validate-error" role="alert">
+                  <AlertCircle size={18} aria-hidden="true" />
+                  <AlertTitle>
+                    {result?.errorCode === 'ALTERNATIVE_NOT_FOUND' ? 'This alternative does not exist' : 'BOM could not be validated'}
+                  </AlertTitle>
+                  <AlertDescription>
+                    <p>{errorMsg}</p>
+                    {Array.isArray(result?.availableAlternatives) && result.availableAlternatives.length > 0 && (
+                      <div className="rx-validate-alt-list">
+                        <span>Alternatives in SAP:</span>
+                        {result.availableAlternatives.map((alt) => (
+                          <button
+                            key={alt}
+                            type="button"
+                            className="sap-badge sap-badge-secondary rx-validate-alt-chip"
+                            onClick={() => setFormData((prev) => ({ ...prev, alternativeBom: String(alt) }))}
+                            title={`Use alternative ${alt}`}
+                          >
+                            {alt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {/* Validation Result Box */}
               {result && result.success && (
                 <div
                   style={{
                     width: '100%',
                     padding: '16px 20px',
-                    borderRadius: 'var(--radius-xl, 12px)',
-                    backgroundColor: result.bomExists ? 'var(--sap-success-bg, #f0fdf4)' : 'var(--sap-warning-bg, #fffbeb)',
-                    border: `1px solid ${result.bomExists ? 'var(--sap-success-border, #bbf7d0)' : 'var(--sap-warning-border, #D9E2EC)'}`,
+                    borderRadius: 'var(--radius-xl)',
+                    backgroundColor: (result.bomExists !== false) ? 'var(--sap-success-bg)' : 'var(--sap-warning-bg)',
+                    border: `1px solid ${(result.bomExists !== false) ? 'var(--sap-success-border)' : 'var(--sap-warning-border)'}`,
                     boxShadow: 'var(--sap-shadow-sm)'
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                    {result.bomExists ? (
-                      <CheckCircle2 size={18} color="var(--sap-success, #16a34a)" />
+                    {(result.bomExists !== false) ? (
+                      <CheckCircle2 size={18} color="var(--sap-success)" />
                     ) : (
-                      <AlertTriangle size={18} color="var(--sap-warning, #d97706)" />
+                      <AlertTriangle size={18} color="var(--sap-warning)" />
                     )}
-                    <strong style={{ fontSize: '14px', color: result.bomExists ? 'var(--sap-success-text, #166534)' : 'var(--sap-warning-text, #00204E)' }}>
-                      {result.bomExists ? 'BOM Exists in SAP' : 'No BOM Found'}
+                    <strong style={{ fontSize: '14px', color: (result.bomExists !== false) ? 'var(--sap-success-text)' : 'var(--sap-warning-text)' }}>
+                      {(result.bomExists !== false) ? 'BOM Exists in SAP' : 'No BOM Found'}
                     </strong>
                   </div>
                   <p style={{ fontSize: '12.5px', color: 'var(--sap-text)', marginBottom: 12 }}>{result.message}</p>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, fontSize: '12px', background: '#ffffff', padding: '12px 16px', borderRadius: 'var(--radius-md, 8px)', border: '1px solid var(--sap-border-subtle, #e2e8f0)' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, fontSize: '12px', background: 'var(--color-surface)', padding: '12px 16px', borderRadius: 'var(--radius-md)', border: '1px solid var(--sap-border-subtle)' }}>
                     <div>Material: <strong>{result.material || formData.material}</strong></div>
                     <div>Plant: <strong>{result.plant || formData.plant}</strong></div>
                     <div>Components: <strong>{result.componentCount || 0}</strong></div>

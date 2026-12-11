@@ -14,8 +14,9 @@ test.describe('Top-bar Default Server Selection E2E (1366x768)', () => {
       name: 'SAP Old Server',
       environment: 'DEV',
       is_active: true,
-      created_at: '2026-01-10T00:00:00Z',
-      permissions: ['bom_display', 'bom_create', 'bom_copy', 'bom_validate', 'bom_delete']
+      is_disabled: false,
+      is_default: false,
+      created_at: '2026-01-10T00:00:00Z'
     };
 
     const serverMid = {
@@ -23,8 +24,9 @@ test.describe('Top-bar Default Server Selection E2E (1366x768)', () => {
       name: 'SAP Mid Server',
       environment: 'SANDBOX',
       is_active: true,
-      created_at: '2026-02-20T00:00:00Z',
-      permissions: ['bom_display', 'bom_create', 'bom_copy', 'bom_validate', 'bom_delete']
+      is_disabled: false,
+      is_default: false,
+      created_at: '2026-02-20T00:00:00Z'
     };
 
     const serverNewest = {
@@ -32,19 +34,23 @@ test.describe('Top-bar Default Server Selection E2E (1366x768)', () => {
       name: 'SAP Newest Server',
       environment: 'PROD',
       is_active: true,
-      created_at: '2026-03-15T00:00:00Z',
-      permissions: ['bom_display', 'bom_create', 'bom_copy', 'bom_validate', 'bom_delete']
+      is_disabled: false,
+      is_default: true,
+      created_at: '2026-03-15T00:00:00Z'
     };
 
-    // 1. With 3 active servers of different dates, newest (srv-newest) is selected on load
-    await setupMocks(page, { authenticated: true });
-    await page.route('**/api/servers/available', async (route) => {
-      // Order in array intentionally mixed (Old, Newest, Mid) to verify sorting by created_at
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, servers: [serverOld, serverNewest, serverMid] })
-      });
+    // 1. On load, selects the active default server (srv-newest)
+    await setupMocks(page, { authenticated: true, servers: [serverOld, serverNewest, serverMid] });
+    await page.route('**/api/servers', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, servers: [serverOld, serverNewest, serverMid] })
+        });
+        return;
+      }
+      await route.fallback();
     });
 
     await page.goto('/products/bom/display', { waitUntil: 'networkidle' });
@@ -52,26 +58,34 @@ test.describe('Top-bar Default Server Selection E2E (1366x768)', () => {
     await expect(serverSelect).toBeVisible();
     await expect(serverSelect).toHaveValue('srv-newest');
 
-    // 2. If newest is disabled (is_active: false), next newest (srv-mid) is selected on load
-    const disabledNewest = { ...serverNewest, is_active: false };
-    await page.route('**/api/servers/available', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, servers: [serverOld, disabledNewest, serverMid] })
-      });
+    // 2. If default server is disabled (is_active: false, is_disabled: true), selects next active server (srv-mid)
+    const disabledNewest = { ...serverNewest, is_active: false, is_disabled: true };
+    await page.route('**/api/servers', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, servers: [disabledNewest, serverMid, serverOld] })
+        });
+        return;
+      }
+      await route.fallback();
     });
 
     await page.reload({ waitUntil: 'networkidle' });
     await expect(serverSelect).toHaveValue('srv-mid');
 
-    // 3. If user has no access to newest (omitted from available list), next newest (srv-mid) is selected
-    await page.route('**/api/servers/available', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, servers: [serverOld, serverMid] })
-      });
+    // 3. If user loses access to srv-newest (omitted from /api/servers), selects remaining active server (srv-mid)
+    await page.route('**/api/servers', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, servers: [serverMid, serverOld] })
+        });
+        return;
+      }
+      await route.fallback();
     });
 
     await page.reload({ waitUntil: 'networkidle' });

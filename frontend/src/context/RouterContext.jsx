@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ROUTES,
   ROUTE_IDS,
@@ -187,7 +187,7 @@ export function RouterProvider({ initialPath, children }) {
  * Preserves middle-click and right-click "Open in new tab", while intercepting
  * normal left-clicks to perform client-side route transitions without reloads.
  */
-export function Link({
+export const Link = React.forwardRef(function Link({
   to,
   replace = false,
   query = null,
@@ -200,7 +200,7 @@ export function Link({
   title,
   ariaLabel,
   ...rest
-}) {
+}, ref) {
   const { navigate } = useRouter();
 
   const href = useMemo(() => {
@@ -238,6 +238,7 @@ export function Link({
 
   return (
     <a
+      ref={ref}
       href={href}
       onClick={handleClick}
       className={className}
@@ -251,4 +252,59 @@ export function Link({
       {children}
     </a>
   );
+});
+
+/**
+ * Coordinates in-page step/results transitions with browser history so both
+ * the browser Back button and FioriPageHeader's back arrow return from Step 2 /
+ * results to Step 1 / parameters form first, before leaving the route.
+ */
+export function useStepBackHistory(isStep2Active, onReturnToStep1) {
+  const hasPushedRef = useRef(false);
+  const skipNextPopRef = useRef(false);
+  const returnCbRef = useRef(onReturnToStep1);
+  returnCbRef.current = onReturnToStep1;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    if (isStep2Active && !hasPushedRef.current) {
+      window.history.pushState(
+        { ...(window.history.state || {}), rxStep2: true },
+        '',
+        `${window.location.pathname}${window.location.search}${window.location.hash}`
+      );
+      hasPushedRef.current = true;
+    } else if (!isStep2Active && hasPushedRef.current) {
+      hasPushedRef.current = false;
+    }
+  }, [isStep2Active]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = () => {
+      if (skipNextPopRef.current) {
+        skipNextPopRef.current = false;
+        return;
+      }
+      if (hasPushedRef.current) {
+        hasPushedRef.current = false;
+        if (typeof returnCbRef.current === 'function') {
+          returnCbRef.current();
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  return useCallback(() => {
+    if (typeof window !== 'undefined' && hasPushedRef.current) {
+      skipNextPopRef.current = true;
+      hasPushedRef.current = false;
+      window.history.back();
+    }
+    if (typeof returnCbRef.current === 'function') {
+      returnCbRef.current();
+    }
+  }, []);
 }

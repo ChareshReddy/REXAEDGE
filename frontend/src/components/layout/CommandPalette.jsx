@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, ArrowRight, Layers, Home, ShieldCheck, FileSpreadsheet, Copy, Trash2, Eye, ShieldAlert, X } from 'lucide-react';
+import { Search, ArrowRight, Layers, Home, ShieldCheck, FileSpreadsheet, Copy, Trash2, Eye, ShieldAlert, X, History } from 'lucide-react';
 import { ROUTES } from '../../config/routes';
 import { MODULE_REGISTRY, ALL_BOM_APPS, hasCardPermission } from '@shared/modules.js';
 
@@ -51,10 +51,12 @@ export function CommandPalette({
     { id: 'bom_create_bulk', title: 'Create Bulk BOM', subtitle: 'Home / BOM management / Create BOM', breadcrumb: 'Home / BOM management / Create BOM', icon: Layers, routeId: 'bomCreateBulk', path: '/products/bom/create/bulk', tab: 'bulk_create_bom' },
     { id: 'bom_copy_single', title: 'Copy Single BOM', subtitle: 'Home / BOM management / Copy BOM', breadcrumb: 'Home / BOM management / Copy BOM', icon: Copy, routeId: 'bomCopySingle', path: '/products/bom/copy/single', tab: 'copy_bom' },
     { id: 'bom_copy_bulk', title: 'Copy Bulk BOM', subtitle: 'Home / BOM management / Copy BOM', breadcrumb: 'Home / BOM management / Copy BOM', icon: Copy, routeId: 'bomCopyBulk', path: '/products/bom/copy/bulk', tab: 'bulk_bom' },
+    { id: 'bom_change_single', title: 'Change BOM', subtitle: 'Home / BOM management / Change BOM', breadcrumb: 'Home / BOM management / Change BOM', icon: Layers, routeId: 'bomChangeSingle', path: '/products/bom/change/single', tab: 'change_bom' },
     { id: 'bom_display', title: 'Display BOM', subtitle: 'Home / BOM management / Display BOM', breadcrumb: 'Home / BOM management / Display BOM', icon: Eye, routeId: 'bomDisplay', path: '/products/bom/display', tab: 'bom_explorer' },
     { id: 'bom_validate', title: 'Validate BOM', subtitle: 'Home / BOM management / Validate BOM', breadcrumb: 'Home / BOM management / Validate BOM', icon: ShieldCheck, routeId: 'bomValidate', path: '/products/bom/validate', tab: 'validate_bom' },
     { id: 'bom_delete', title: 'Delete BOM', subtitle: 'Home / BOM management / Delete BOM', breadcrumb: 'Home / BOM management / Delete BOM', icon: Trash2, routeId: 'bomDelete', path: '/products/bom/delete', tab: 'delete_bom' },
     { id: 'bom_hub', title: 'Bill of Materials Operations', subtitle: 'Home / BOM management', breadcrumb: 'Home / BOM management', icon: FileSpreadsheet, routeId: 'bomOperations', path: '/products/bom', tab: 'launchpad', subView: 'bom_operations' },
+    { id: 'my_activity', title: 'My activity', subtitle: 'Home / My activity', breadcrumb: 'Home / My activity', icon: History, routeId: 'myActivity', path: '/my-activity', tab: 'my_activity' },
     ...(userRole === 'admin' ? [
       { id: 'admin_users', title: 'Users Management', subtitle: 'Home / Admin / Users', breadcrumb: 'Home / Admin / Users', icon: ShieldCheck, routeId: 'adminUsers', path: '/admin/users', tab: 'admin', adminTab: 'users' },
       { id: 'admin_servers', title: 'SAP Servers', subtitle: 'Home / Admin / Servers', breadcrumb: 'Home / Admin / Servers', icon: ShieldCheck, routeId: 'adminServers', path: '/admin/servers', tab: 'admin', adminTab: 'servers' },
@@ -128,10 +130,10 @@ export function CommandPalette({
         style={{
           width: '100%',
           maxWidth: 580,
-          backgroundColor: 'var(--color-surface, #FFFFFF)',
-          borderRadius: 'var(--radius-xl, 16px)',
-          border: '1px solid var(--color-border, #D9E2EC)',
-          boxShadow: 'var(--shadow-modal, 0 20px 48px rgba(0, 32, 78, 0.18))',
+          backgroundColor: 'var(--color-surface)',
+          borderRadius: 'var(--radius-xl)',
+          border: '1px solid var(--color-border)',
+          boxShadow: 'var(--shadow-modal)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column'
@@ -139,7 +141,7 @@ export function CommandPalette({
       >
         {/* Search Input Bar */}
         <div style={{ display: 'flex', alignItems: 'center', padding: '14px 18px', borderBottom: '1px solid var(--color-border)', gap: 12 }}>
-          <Search size={18} strokeWidth={1.75} style={{ color: 'var(--color-blue-600, #02579A)' }} />
+          <Search size={18} strokeWidth={1.75} style={{ color: 'var(--color-blue-600)' }} />
           <input
             ref={inputRef}
             type="text"
@@ -183,8 +185,8 @@ export function CommandPalette({
                     justifyContent: 'space-between',
                     padding: '10px 18px',
                     cursor: 'pointer',
-                    backgroundColor: isSelected ? 'var(--color-blue-50, #EEF4F9)' : 'transparent',
-                    borderLeft: isSelected ? '3px solid var(--color-blue-600, #02579A)' : '3px solid transparent',
+                    backgroundColor: isSelected ? 'var(--color-blue-50)' : 'transparent',
+                    borderLeft: isSelected ? '3px solid var(--color-blue-600)' : '3px solid transparent',
                     transition: 'background-color 100ms ease'
                   }}
                 >

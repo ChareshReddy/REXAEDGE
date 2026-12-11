@@ -1,15 +1,16 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import app from '../server.js';
-import { pendingActionStore } from '../services/pendingActions.js';
 
 let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
-    const reqHeaders = { 'Authorization': 'Bearer admin-test-token', ...headers };
+    const reqHeaders = withServerHeaders({ 'Authorization': 'Bearer admin-test-token', ...headers });
 
     if (body) {
       reqHeaders['Content-Type'] = 'application/json';
@@ -162,23 +163,20 @@ async function runSourceBomValidationTests() {
 
     // 8. Source = Target rejection rule
     console.log('\n8. Testing Source = Target rejection rule:');
-    const sameRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        sourceAltBom: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1001',
-        targetUsage: '1',
-        targetAltBom: '1',
-        validFrom: '27.09.2026'
-      }
+    const sameRes = await makeRequest('POST', '/api/bom/copy/preview', {
+      sourceMaterial: 'A1BH0214C',
+      sourcePlant: '1001',
+      sourceUsage: '1',
+      sourceAltBom: '1',
+      targetMaterial: 'A1BH0214C',
+      targetPlant: '1001',
+      targetUsage: '1',
+      targetAltBom: '1',
+      validFrom: '27.09.2026'
     }, authHeaders);
     assert.strictEqual(sameRes.status, 200);
-    assert.strictEqual(sameRes.data.error, true);
-    assert.match(sameRes.data.reply, /Source and target BOM are the same\. A BOM cannot be copied onto itself\./i);
+    assert.strictEqual(sameRes.data.success, false);
+    assert.match(sameRes.data.message, /Source and target BOM are the same\. A BOM cannot be copied onto itself\./i);
     console.log('   ✓ Enforced: Identical source and target BOM rejected');
 
     // 9. SAP GUI session unavailable
@@ -213,68 +211,58 @@ async function runSourceBomValidationTests() {
 
     // 11. Successful validation allows Create BOM to continue
     console.log('\n11. Testing Successful Validation allows Create BOM proposal:');
-    const validProposalRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        sourceAltBom: '2',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1',
-        targetAltBom: '2',
-        validFrom: '27.09.2026'
-      }
+    const validProposalRes = await makeRequest('POST', '/api/bom/copy/preview', {
+      sourceMaterial: 'A1BH0214C',
+      sourcePlant: '1001',
+      sourceUsage: '1',
+      sourceAltBom: '2',
+      targetMaterial: 'A1BH0214C',
+      targetPlant: '1012',
+      targetUsage: '1',
+      targetAltBom: '2',
+      validFrom: '27.09.2026'
     }, authHeaders);
     assert.strictEqual(validProposalRes.status, 200);
-    assert.strictEqual(validProposalRes.data.error, false);
+    assert.strictEqual(validProposalRes.data.success, true);
     assert.ok(validProposalRes.data.proposedAction);
     assert.strictEqual(validProposalRes.data.proposedAction.type, 'copy_bom');
-    const pendingAction = pendingActionStore.getPendingAction(validProposalRes.data.proposedAction.actionId);
-    assert.ok(pendingAction);
-    console.log('   ✓ Verified: Proposal created and waiting at human confirmation gate');
+    assert.ok(validProposalRes.data.proposedAction.payload, 'Proposal carries the payload to run after review');
+    console.log('   ✓ Verified: Proposal returned for the human confirmation step');
 
     // 12. Failed validation blocks Create BOM
     console.log('\n12. Testing Failed Validation blocks Create BOM execution:');
-    const blockedProposalRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1012',
-        sourceUsage: '1',
-        sourceAltBom: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1001',
-        targetUsage: '1',
-        targetAltBom: '1',
-        validFrom: '27.09.2026'
-      }
+    const blockedProposalRes = await makeRequest('POST', '/api/bom/copy/preview', {
+      sourceMaterial: 'A1BH0214C',
+      sourcePlant: '1012',
+      sourceUsage: '1',
+      sourceAltBom: '1',
+      targetMaterial: 'A1BH0214C',
+      targetPlant: '1001',
+      targetUsage: '1',
+      targetAltBom: '1',
+      validFrom: '27.09.2026'
     }, authHeaders);
     assert.strictEqual(blockedProposalRes.status, 200);
-    assert.strictEqual(blockedProposalRes.data.error, true);
-    assert.strictEqual(blockedProposalRes.data.proposedAction, null);
-    assert.match(blockedProposalRes.data.reply, /Cannot copy BOM: No BOM exists/i);
+    assert.strictEqual(blockedProposalRes.data.success, false);
+    assert.ok(!blockedProposalRes.data.proposedAction);
+    assert.match(blockedProposalRes.data.message, /Cannot copy BOM: No BOM exists/i);
     console.log('   ✓ Verified: Failed validation strictly blocks Create BOM proposal');
 
     // 13. Test that Proceed works without clicking "Validate BOM" (Optional UI validation skipped)
     console.log('\n13. Testing Proceed works without clicking "Validate BOM" (Optional UI button skipped):');
-    const proceedWithoutValidateRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        sourceAltBom: '',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1',
-        targetAltBom: '',
-        validFrom: '27.09.2026'
-      }
+    const proceedWithoutValidateRes = await makeRequest('POST', '/api/bom/copy/preview', {
+      sourceMaterial: 'A1BH0214C',
+      sourcePlant: '1001',
+      sourceUsage: '1',
+      sourceAltBom: '',
+      targetMaterial: 'A1BH0214C',
+      targetPlant: '1012',
+      targetUsage: '1',
+      targetAltBom: '',
+      validFrom: '27.09.2026'
     }, authHeaders);
     assert.strictEqual(proceedWithoutValidateRes.status, 200);
-    assert.strictEqual(proceedWithoutValidateRes.data.error, false);
+    assert.strictEqual(proceedWithoutValidateRes.data.success, true);
     assert.ok(proceedWithoutValidateRes.data.proposedAction);
     assert.strictEqual(proceedWithoutValidateRes.data.proposedAction.type, 'copy_bom');
     console.log('   ✓ Verified: Proceed succeeded directly without prior UI validation button click');
@@ -316,24 +304,21 @@ async function runSourceBomValidationTests() {
 
     // 16. Test that backend execution still rejects an invalid/non-existent source BOM when user skips optional button
     console.log('\n16. Testing backend execution strictly rejects invalid source BOM even when optional button was skipped:');
-    const bypassAttemptRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1002', // Not maintained in plant 1002
-        sourceUsage: '1',
-        sourceAltBom: '',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1001',
-        targetUsage: '1',
-        targetAltBom: '',
-        validFrom: '27.09.2026'
-      }
+    const bypassAttemptRes = await makeRequest('POST', '/api/bom/copy/preview', {
+      sourceMaterial: 'A1BH0214C',
+      sourcePlant: '1002', // Not maintained in plant 1002
+      sourceUsage: '1',
+      sourceAltBom: '',
+      targetMaterial: 'A1BH0214C',
+      targetPlant: '1001',
+      targetUsage: '1',
+      targetAltBom: '',
+      validFrom: '27.09.2026'
     }, authHeaders);
     assert.strictEqual(bypassAttemptRes.status, 200);
-    assert.strictEqual(bypassAttemptRes.data.error, true);
-    assert.strictEqual(bypassAttemptRes.data.proposedAction, null);
-    assert.match(bypassAttemptRes.data.reply, /Cannot copy BOM/i);
+    assert.strictEqual(bypassAttemptRes.data.success, false);
+    assert.ok(!bypassAttemptRes.data.proposedAction);
+    assert.match(bypassAttemptRes.data.message, /Cannot copy BOM/i);
     console.log('   ✓ Verified: Backend security gate prevented bypass of source BOM validation');
 
     console.log('\n======================================================');
