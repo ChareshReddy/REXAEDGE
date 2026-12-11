@@ -1,4 +1,6 @@
 import SingleBulkSwitch from './layout/SingleBulkSwitch';
+import useReportBusy from '../hooks/useReportBusy';
+import { readableMessages } from '../utils/readableMessage.js';
 import { getBreadcrumbTrail } from '@shared/breadcrumbs.js';
 import React, { useState, useEffect } from 'react';
 import {
@@ -17,23 +19,30 @@ import {
   Layers,
   Factory,
   Hash,
-  AlertCircle
+  AlertCircle,
+  Grid3x3
 } from 'lucide-react';
 import Modal from './Modal';
 import FioriPageHeader from './FioriPageHeader';
 import ValueHelpInput from './ValueHelpInput';
 import Tooltip from './Tooltip';
+import VariantDeviationScreen from './VariantDeviationScreen';
 import { Button } from './ui/button';
 import { FormSection, FormGrid, FormActions } from './ui/form-layout';
 import { FieldWrapper } from './ui/FieldWrapper';
 import { BOM_FIELD_TOOLTIPS } from '../constants/sapFieldHelp';
-import { preflightCreateBoms, createSingleBom } from '../services/api';
+import { preflightCreateBoms, createSingleBom, getVariantCapability, checkHeaderVariants, getBomAlternatives } from '../services/api';
 import activityTracker from '../services/activityTracker';
 import { useToast } from '../context/ToastContext';
 import { extractErrorInfo } from '../utils/friendlyError';
 import { formatWarnings, formatNotes } from '../utils/warningUtils';
 import { PageContainer } from './layout';
 import { FIELD_RULES, validateField, sanitizeValidFromInput, sanitizeBaseQuantityInput, isValidQuantity } from '@shared/fieldRules.js';
+import {
+  sortBomComponents,
+  sortVariantRows,
+  computeNextBomItemNumber
+} from '@shared/bomItemUtils.js';
 import { checkFieldExistence } from '../services/fieldValidationService';
 
 function getTodayFormatted() {
@@ -42,26 +51,89 @@ function getTodayFormatted() {
   return `${pad(today.getDate())}.${pad(today.getMonth() + 1)}.${today.getFullYear()}`;
 }
 
+const VALID_VARIANT_QTY_RE = /^-?\d+(?:\.\d{1,3})?$/;
+
+function areNumericQtyEqual(a, b) {
+  const sa = String(a ?? '').trim();
+  const sb = String(b ?? '').trim();
+  if (sa === '' && sb === '') return true;
+  if (sa === '' || sb === '') return false;
+  const na = Number(sa.replace(/,/g, '.'));
+  const nb = Number(sb.replace(/,/g, '.'));
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) return sa === sb;
+  return Math.abs(na - nb) < 1e-9;
+}
+
+function getItemVariantChangedRows(comp, editEntry) {
+  if (!editEntry?.cells) return [];
+  const rows = [];
+  const unit = (comp.unit || editEntry.resolvedUnit || 'PC').trim().toUpperCase();
+  for (const [cvKey, hvMap] of Object.entries(editEntry.cells)) {
+    for (const [hvKey, val] of Object.entries(hvMap || {})) {
+      const str = String(val ?? '').trim();
+      if (str === '') continue;
+      if (editEntry.isPlainComponent && areNumericQtyEqual(str, comp.quantity)) continue;
+      rows.push({
+        variant_matnr: hvKey.replace(/^H-/, ''),
+        comp_var_matnr: editEntry.isPlainComponent ? '' : cvKey.replace(/^C-/, ''),
+        dev_menge: str,
+        meins: unit
+      });
+    }
+  }
+  return rows;
+}
+
+function validateVariantEditsList(editedItems = []) {
+  const errors = [];
+  for (const itm of editedItems) {
+    for (const r of itm.changedRows || []) {
+      const qtyStr = String(r.dev_menge ?? '').trim().replace(/,/g, '.');
+      if (!qtyStr || !VALID_VARIANT_QTY_RE.test(qtyStr) || !Number.isFinite(Number(qtyStr))) {
+        errors.push(`Item ${itm.itemNo} (${itm.component}, ${r.variant_matnr}): variant quantity "${qtyStr}" must be a number with at most 3 decimals.`);
+      }
+    }
+  }
+  return errors;
+}
+
 export default function CreateBomView({
   systemKey = 'DEV',
   onBack,
   onNavigateHome,
   onNavigateProducts,
-  onNavigateBom, initialMaterial, initialPlant }) {
+  onNavigateBom, initialMaterial, initialPlant, onBusyChange }) {
   const toast = useToast();
   const [headerData, setHeaderData] = useState({
     material: initialMaterial || '',
     plant: initialPlant || '',
     bomUsage: '1',
-    alternativeBom: '01',
+    alternativeBom: '',
     validFrom: getTodayFormatted(),
     baseQty: '1',
     bomStatus: '01',
     altText: ''
   });
+  const initialCreateSnapshotRef = React.useRef({
+    material: initialMaterial || '',
+    plant: initialPlant || '',
+    bomUsage: '1',
+    alternativeBom: '',
+    validFrom: headerData.validFrom,
+    baseQty: '1',
+    bomStatus: '01',
+    altText: ''
+  });
+  const [autoAltState, setAutoAltState] = useState({
+    loading: false,
+    nextAlt: '',
+    noFreeAlternative: false,
+    error: ''
+  });
   const [components, setComponents] = useState([
     {
       id: 1,
+      itemNo: '0010',
       component: '',
       quantity: '1',
       itemCategory: 'L',
@@ -79,6 +151,16 @@ export default function CreateBomView({
   const [touched, setTouched] = useState({});
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [resolvedBaseUnit, setResolvedBaseUnit] = useState('');
+  const [variantServerSupported, setVariantServerSupported] = useState(false);
+  const [headerVariantState, setHeaderVariantState] = useState({
+    checkedMaterial: '',
+    hasVariants: false,
+    headerDescription: ''
+  });
+  const [variantTarget, setVariantTarget] = useState(null);
+  const [variantEdits, setVariantEdits] = useState({});
+  const variantMatrixCacheRef = React.useRef({});
+  const headerVariantSeqRef = React.useRef(0);
   const userInteractedRef = React.useRef({});
   const validationSeqRef = React.useRef({});
   const confirmButtonRef = React.useRef(null);
@@ -86,6 +168,59 @@ export default function CreateBomView({
   const handleUserInteraction = (field) => {
     userInteractedRef.current[field] = true;
   };
+
+  const resetVariantState = React.useCallback((resetCapability = false) => {
+    headerVariantSeqRef.current += 1;
+    variantMatrixCacheRef.current = {};
+    setVariantTarget(null);
+    setVariantEdits({});
+    setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
+    if (resetCapability) {
+      setVariantServerSupported(false);
+    }
+  }, []);
+
+  const refreshVariantCapability = React.useCallback(async () => {
+    try {
+      const cap = await getVariantCapability();
+      const supported = Boolean(
+        cap?.isFashion === true &&
+        (cap?.canCopyVariants === true || (cap?.readFunction?.remoteEnabled === true && cap?.saveFunction?.remoteEnabled === true))
+      );
+      setVariantServerSupported(supported);
+      return supported;
+    } catch {
+      setVariantServerSupported(false);
+      return false;
+    }
+  }, []);
+
+  const runHeaderVariantCheck = React.useCallback(async (matVal, plantVal, forceSupported) => {
+    const cleanMat = String(matVal || '').trim().toUpperCase();
+    const cleanPlant = String(plantVal || '').trim().toUpperCase();
+    const isSupported = forceSupported !== undefined ? forceSupported : variantServerSupported;
+    if (!isSupported || !cleanMat) {
+      setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
+      return false;
+    }
+    const seq = ++headerVariantSeqRef.current;
+    try {
+      const res = await checkHeaderVariants({ material: cleanMat, plant: cleanPlant });
+      if (headerVariantSeqRef.current !== seq) return false;
+      const supported = res?.supported !== undefined ? Boolean(res.supported) : isSupported;
+      const hasVariants = Boolean(supported && res?.hasVariants);
+      setHeaderVariantState({
+        checkedMaterial: cleanMat,
+        hasVariants,
+        headerDescription: res?.headerDescription || ''
+      });
+      return hasVariants;
+    } catch {
+      if (headerVariantSeqRef.current !== seq) return false;
+      setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
+      return false;
+    }
+  }, [variantServerSupported]);
 
   useEffect(() => {
     setHeaderErrors({});
@@ -95,7 +230,9 @@ export default function CreateBomView({
     userInteractedRef.current = {};
     validationSeqRef.current = {};
     setResolvedBaseUnit('');
-  }, [systemKey]);
+    resetVariantState(true);
+    refreshVariantCapability();
+  }, [systemKey, resetVariantState, refreshVariantCapability]);
 
   useEffect(() => {
     const handleServerChanged = () => {
@@ -106,10 +243,24 @@ export default function CreateBomView({
       userInteractedRef.current = {};
       validationSeqRef.current = {};
       setResolvedBaseUnit('');
+      resetVariantState(true);
+      refreshVariantCapability();
     };
     window.addEventListener('sap-server-changed', handleServerChanged);
     return () => window.removeEventListener('sap-server-changed', handleServerChanged);
-  }, []);
+  }, [resetVariantState, refreshVariantCapability]);
+
+  useEffect(() => {
+    const cleanMat = String(headerData.material || '').trim().toUpperCase();
+    if (!variantServerSupported || !cleanMat) {
+      setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      runHeaderVariantCheck(cleanMat, headerData.plant);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [headerData.material, headerData.plant, variantServerSupported, runHeaderVariantCheck]);
   const [isValidating, setIsValidating] = useState(false);
   const [preflightPassed, setPreflightPassed] = useState(false);
   const [preflightData, setPreflightData] = useState(null);
@@ -132,11 +283,62 @@ export default function CreateBomView({
 
   // Execution & result state
   const [isExecuting, setIsExecuting] = useState(false);
+  useReportBusy(isExecuting, onBusyChange);
   const [executionResult, setExecutionResult] = useState(null);
   const [showDiscrepancies, setShowDiscrepancies] = useState(false);
 
   const isProd = systemKey === 'PROD';
   const isLocked = isValidating || isExecuting;
+
+  const showVariantColumn = Boolean(
+    variantServerSupported &&
+    headerVariantState.hasVariants &&
+    headerVariantState.checkedMaterial &&
+    headerVariantState.checkedMaterial === String(headerData.material || '').trim().toUpperCase()
+  );
+
+  const editedVariantItems = React.useMemo(() => {
+    const list = [];
+    components.forEach((comp, idx) => {
+      const editEntry = variantEdits[comp.id];
+      const changedRows = getItemVariantChangedRows(comp, editEntry);
+      if (changedRows.length > 0 && comp.component?.trim()) {
+        list.push({
+          rowId: comp.id,
+          rowIndex: idx,
+          itemNo: comp.itemNo || String((idx + 1) * 10).padStart(4, '0'),
+          component: comp.component.trim().toUpperCase(),
+          changedRows
+        });
+      }
+    });
+    return sortBomComponents(list);
+  }, [components, variantEdits]);
+
+  const activeVariantRowData = React.useMemo(() => {
+    if (!variantTarget) return null;
+    const idx = components.findIndex((c) => c.id === variantTarget.id);
+    if (idx < 0) return null;
+    const comp = components[idx];
+    const editEntry = variantEdits[comp.id];
+    return {
+      compId: comp.id,
+      row: {
+        item: comp.itemNo || String((idx + 1) * 10).padStart(4, '0'),
+        component: String(comp.component || '').trim().toUpperCase(),
+        description: comp.description || '',
+        itemCategory: comp.itemCategory || 'L',
+        quantity: comp.quantity,
+        unit: comp.unit || editEntry?.resolvedUnit || ''
+      }
+    };
+  }, [variantTarget, components, variantEdits]);
+
+  const openVariantScreen = (comp) => {
+    if (isLocked) return;
+    setVariantTarget(comp);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     activityTracker.setOperation('create_bom', isValidating || isExecuting);
@@ -149,10 +351,17 @@ export default function CreateBomView({
     validationSeqRef.current[field] = (validationSeqRef.current[field] || 0) + 1;
     setTouched((prev) => ({ ...prev, [field]: true }));
     const finalVal = field === 'validFrom' ? sanitizeValidFromInput(value) : field === 'baseQty' ? sanitizeBaseQuantityInput(value) : value;
-    setHeaderData((prev) => ({ ...prev, [field]: finalVal }));
     if (field === 'material') {
-      setResolvedBaseUnit('');
+      const prevMat = String(headerData.material || '').trim().toUpperCase();
+      const nextMat = String(finalVal || '').trim().toUpperCase();
+      if (prevMat !== nextMat) {
+        setResolvedBaseUnit('');
+        setVariantEdits({});
+        setVariantTarget(null);
+        setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
+      }
     }
+    setHeaderData((prev) => ({ ...prev, [field]: finalVal }));
     if (headerErrors[field]) {
       setHeaderErrors((prev) => ({ ...prev, [field]: false }));
     }
@@ -166,18 +375,19 @@ export default function CreateBomView({
     if (isLocked) return;
     setTouched((prev) => ({ ...prev, [field]: true }));
     const val = headerData[field];
-    const isRequired = ['material', 'plant', 'bomUsage', 'alternativeBom', 'validFrom', 'baseQty', 'bomStatus'].includes(field);
+    const isRequired = ['material', 'plant', 'bomUsage', 'validFrom', 'baseQty', 'bomStatus'].includes(field);
     const res = validateField(field, val, isRequired);
     if (!res.valid) {
       setHeaderErrors((prev) => ({ ...prev, [field]: res.error }));
       if (field === 'material') {
         setResolvedBaseUnit('');
+        setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
       }
       return;
     }
     setHeaderErrors((prev) => ({ ...prev, [field]: false }));
 
-    if ((field === 'material' || field === 'plant') && val && val.trim()) {
+    if ((field === 'material' || field === 'plant' || field === 'bomStatus') && val && val.trim()) {
       const curVal = val.trim();
       validationSeqRef.current[field] = (validationSeqRef.current[field] || 0) + 1;
       const seq = validationSeqRef.current[field];
@@ -192,6 +402,7 @@ export default function CreateBomView({
         setHeaderErrors((prev) => ({ ...prev, [field]: existRes.error }));
         if (field === 'material') {
           setResolvedBaseUnit('');
+          setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
         }
       } else if (field === 'material') {
         if (existRes.valid && existRes.meins) {
@@ -199,18 +410,41 @@ export default function CreateBomView({
         } else {
           setResolvedBaseUnit('');
         }
+        runHeaderVariantCheck(curVal, headerData.plant);
+      } else if (field === 'plant' && headerData.material?.trim()) {
+        runHeaderVariantCheck(headerData.material.trim(), curVal);
       }
     } else if (field === 'material') {
       setResolvedBaseUnit('');
+      setHeaderVariantState({ checkedMaterial: '', hasVariants: false, headerDescription: '' });
     }
   };
 
   const handleComponentChange = (id, field, value) => {
     if (isLocked) return;
     validationSeqRef.current[`comp_${id}_${field}`] = (validationSeqRef.current[`comp_${id}_${field}`] || 0) + 1;
+    const currentComp = components.find((c) => c.id === id);
+    const componentChanged = field === 'component' &&
+      String(currentComp?.component || '').trim().toUpperCase() !== String(value || '').trim().toUpperCase();
+
     setComponents((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, [field]: value } : c))
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        if (field === 'component' && componentChanged) {
+          return { ...c, component: value, unit: '', description: '' };
+        }
+        return { ...c, [field]: value };
+      })
     );
+    if (componentChanged) {
+      // Clear this item's variant edits when its component changes (keep them when only quantity changes)
+      setVariantEdits((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
     if (componentErrors[id]?.[field]) {
       setComponentErrors((prev) => ({
         ...prev,
@@ -259,17 +493,52 @@ export default function CreateBomView({
           ...prev,
           [id]: { ...(prev[id] || {}), [field]: existRes.error }
         }));
+      } else if (existRes.valid && (existRes.meins || existRes.detail?.maktx)) {
+        setComponents((prev) =>
+          prev.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  unit: existRes.meins || c.unit || '',
+                  description: existRes.detail?.maktx || existRes.detail?.MAKTX || c.description || ''
+                }
+              : c
+          )
+        );
+      }
+    } else if (field === 'itemCategory' && val && val.trim()) {
+      const key = `comp_${id}_${field}`;
+      validationSeqRef.current[key] = (validationSeqRef.current[key] || 0) + 1;
+      const seq = validationSeqRef.current[key];
+      const curVal = val.trim();
+      const existRes = await checkFieldExistence({
+        kind: 'itemCategory',
+        value: curVal,
+        serverId: systemKey
+      });
+      if (validationSeqRef.current[key] !== seq) return;
+      if (!existRes.valid && existRes.error) {
+        setComponentErrors((prev) => ({
+          ...prev,
+          [id]: { ...(prev[id] || {}), [field]: existRes.error }
+        }));
       }
     }
   };
 
   const handleAddComponent = () => {
     if (isLocked) return;
+    const nextItemRes = computeNextBomItemNumber({ items: components });
+    if (!nextItemRes.ok) {
+      toast.error(nextItemRes.error, { title: 'Item number limit reached' });
+      return;
+    }
     const nextId = components.length > 0 ? Math.max(...components.map((c) => c.id)) + 1 : 1;
     setComponents((prev) => [
       ...prev,
       {
         id: nextId,
+        itemNo: nextItemRes.itemNo,
         component: '',
         quantity: '1',
         itemCategory: 'L',
@@ -288,6 +557,15 @@ export default function CreateBomView({
   const handleRemoveComponent = (id) => {
     if (isLocked || components.length <= 1) return;
     setComponents((prev) => prev.filter((c) => c.id !== id));
+    setVariantEdits((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (variantTarget?.id === id) {
+      setVariantTarget(null);
+    }
     setPreflightPassed(false);
     setPreflightData(null);
     setValidationErrors([]);
@@ -329,11 +607,13 @@ export default function CreateBomView({
       errors.push(!headerData.bomUsage.trim() ? 'BOM Usage is required.' : usageRes.error);
       hErrors.bomUsage = !headerData.bomUsage.trim() ? 'BOM Usage is required' : usageRes.error;
     }
-    // Alternative BOM
-    const altRes = validateField('alternativeBom', headerData.alternativeBom, true);
-    if (!altRes.valid) {
-      errors.push(!headerData.alternativeBom.trim() ? 'Alternative BOM is required.' : altRes.error);
-      hErrors.alternativeBom = !headerData.alternativeBom.trim() ? 'Alternative BOM is required' : altRes.error;
+    // Alternative BOM (optional; validate format only when user types a value)
+    if (String(headerData.alternativeBom || '').trim()) {
+      const altRes = validateField('alternativeBom', headerData.alternativeBom, false);
+      if (!altRes.valid) {
+        errors.push(altRes.error);
+        hErrors.alternativeBom = altRes.error;
+      }
     }
     // Valid From
     const vfRes = validateField('validFrom', headerData.validFrom, true);
@@ -408,8 +688,19 @@ export default function CreateBomView({
         errors.push(existRes.error);
       }
     }
+    if (!hErrors.bomStatus && headerData.bomStatus.trim()) {
+      const existRes = await checkFieldExistence({
+        kind: 'bomStatus',
+        value: headerData.bomStatus.trim(),
+        serverId: systemKey
+      });
+      if (!existRes.valid && existRes.error) {
+        hErrors.bomStatus = existRes.error;
+        errors.push(existRes.error);
+      }
+    }
 
-    // Check existence for component materials
+    // Check existence for component materials & item categories
     for (let i = 0; i < components.length; i++) {
       const c = components[i];
       const rowNum = i + 1;
@@ -423,8 +714,41 @@ export default function CreateBomView({
         if (!existRes.valid && existRes.error) {
           cErrors[c.id] = { ...(cErrors[c.id] || {}), component: existRes.error };
           errors.push(`Component #${rowNum}: ${existRes.error}`);
+        } else if (existRes.valid && (existRes.meins || existRes.detail?.maktx)) {
+          setComponents((prev) =>
+            prev.map((row) =>
+              row.id === c.id
+                ? {
+                    ...row,
+                    unit: existRes.meins || row.unit || '',
+                    description: existRes.detail?.maktx || existRes.detail?.MAKTX || row.description || ''
+                  }
+                : row
+            )
+          );
         }
       }
+      if (!cErrors[c.id]?.itemCategory && c.itemCategory?.trim()) {
+        const catRes = await checkFieldExistence({
+          kind: 'itemCategory',
+          value: c.itemCategory.trim(),
+          serverId: systemKey
+        });
+        if (!catRes.valid && catRes.error) {
+          cErrors[c.id] = { ...(cErrors[c.id] || {}), itemCategory: catRes.error };
+          errors.push(`Component #${rowNum}: ${catRes.error}`);
+        }
+      }
+    }
+
+    // Validate variant deviation quantity inputs (non-negative, at most 3 decimal places)
+    if (editedVariantItems.length > 0) {
+      errors.push(...validateVariantEditsList(editedVariantItems));
+    }
+
+    // Also re-check header material variants when validating master data
+    if (!hErrors.material && headerData.material.trim() && variantServerSupported) {
+      runHeaderVariantCheck(headerData.material.trim(), headerData.plant);
     }
 
     if (errors.length > 0) {
@@ -447,9 +771,12 @@ export default function CreateBomView({
       if (firstInvalidHeader && headerFieldMap[firstInvalidHeader]) {
         document.getElementById(headerFieldMap[firstInvalidHeader])?.focus();
       } else {
-        const firstCompErr = components.find((c) => cErrors[c.id]?.component || cErrors[c.id]?.quantity);
+        const firstCompErr = components.find((c) => cErrors[c.id]?.component || cErrors[c.id]?.quantity || cErrors[c.id]?.itemCategory);
         if (firstCompErr) {
-          document.getElementById(`comp_material_${firstCompErr.id}`)?.focus();
+          const targetFieldId = cErrors[firstCompErr.id]?.component
+            ? `comp_material_${firstCompErr.id}`
+            : (cErrors[firstCompErr.id]?.itemCategory ? `comp_itemcat_${firstCompErr.id}` : `comp_material_${firstCompErr.id}`);
+          document.getElementById(targetFieldId)?.focus();
         }
       }
       return;
@@ -464,14 +791,14 @@ export default function CreateBomView({
       material: headerData.material.trim().toUpperCase(),
       plant: headerData.plant.trim().toUpperCase(),
       bomUsage: headerData.bomUsage.trim(),
-      alternativeBom: headerData.alternativeBom.trim().padStart(2, '0'),
+      alternativeBom: headerData.alternativeBom.trim() ? headerData.alternativeBom.trim().padStart(2, '0') : '',
       validFrom: headerData.validFrom.trim(),
       baseQty: headerData.baseQty.trim(),
       baseUnit: resolvedBaseUnit || undefined,
       bomStatus: headerData.bomStatus.trim().padStart(2, '0'),
       altText: headerData.altText.trim(),
       components: components.map((c, idx) => ({
-        itemNo: String((idx + 1) * 10).padStart(4, '0'),
+        itemNo: c.itemNo || String((idx + 1) * 10).padStart(4, '0'),
         component: c.component.trim().toUpperCase(),
         quantity: c.quantity.trim(),
         itemCategory: c.itemCategory.trim() || 'L',
@@ -487,6 +814,15 @@ export default function CreateBomView({
       if (res.success && res.boms && res.boms.length > 0) {
         const validatedBom = res.boms[0];
         setPreflightData(validatedBom);
+        if (Array.isArray(validatedBom.components)) {
+          setComponents((prev) =>
+            prev.map((row, idx) => {
+              const vc = validatedBom.components[idx];
+              if (!vc || !vc.unit) return row;
+              return row.unit ? row : { ...row, unit: vc.unit };
+            })
+          );
+        }
 
         if (validatedBom.status === 'Ready') {
           const rawItems = [
@@ -504,36 +840,36 @@ export default function CreateBomView({
             // Real warnings exist -> amber toast "Pre-flight passed with warnings"
             // If notes also exist, list real warnings first, then notes in muted text
             toast.warning('', {
-              title: 'Pre-flight passed with warnings',
+              title: 'Validation passed with warnings',
               messages: cleanWarnings,
               notes: cleanNotes
             });
           } else if (cleanNotes.length > 0) {
             // Only info notes exist -> ONE green success toast
-            toast.success('Material master data, units and SAP simulation verified.', {
-              title: 'Pre-flight passed',
+            toast.success('Materials, units and plant data are OK in SAP. You can now preview and create the BOM.', {
+              title: 'Validation passed',
               notes: cleanNotes
             });
           } else {
-            toast.success('Pre-flight passed. Material master data, units and SAP simulation verified.');
+            toast.success('Validation passed. Materials, units and plant data are OK in SAP. You can now preview and create the BOM.');
           }
         } else if (validatedBom.status === 'Already exists - skipped') {
           const errList = [validatedBom.reason || 'BOM already exists in this plant. Overwriting is strictly prohibited.'];
           setPreflightPassed(false);
-          setValidationErrors(errList);
+          setValidationErrors(readableMessages(errList));
           setValidationWarnings(formatWarnings(validatedBom.warnings || []));
           toast.validation(errList, 'Validation notice');
         } else {
-          const errList = validatedBom.errors?.length > 0 ? validatedBom.errors : [validatedBom.reason || 'Pre-flight validation failed.'];
+          const errList = validatedBom.errors?.length > 0 ? validatedBom.errors : [validatedBom.reason || 'Validation failed. Fix the items listed and validate again.'];
           setPreflightPassed(false);
-          setValidationErrors(errList);
+          setValidationErrors(readableMessages(errList));
           setValidationWarnings(formatWarnings(validatedBom.warnings || []));
           toast.validation(errList, 'Validation notice');
         }
       } else {
         const errList = [res.message || 'Validation service did not return validation status.'];
         setPreflightPassed(false);
-        setValidationErrors(errList);
+        setValidationErrors(readableMessages(errList));
         setValidationWarnings([]);
         toast.validation(errList, 'Validation notice');
       }
@@ -547,11 +883,59 @@ export default function CreateBomView({
     }
   };
 
-  const handleOpenConfirm = () => {
+  const handleOpenConfirm = async () => {
     if (isLocked || !preflightPassed || !preflightData) return;
+    if (editedVariantItems.length > 0) {
+      const varErrs = validateVariantEditsList(editedVariantItems);
+      if (varErrs.length > 0) {
+        setValidationErrors(varErrs);
+        toast.validation(varErrs, 'Variant data validation failed');
+        return;
+      }
+    }
+    const trimmedAlt = String(headerData.alternativeBom || '').trim();
+    if (!trimmedAlt) {
+      setAutoAltState({ loading: true, nextAlt: '', noFreeAlternative: false, error: '' });
+    } else {
+      setAutoAltState({ loading: false, nextAlt: '', noFreeAlternative: false, error: '' });
+    }
     setConfirmText('');
     setBusinessReason('');
     setIsConfirmModalOpen(true);
+
+    if (!trimmedAlt) {
+      try {
+        const altRes = await getBomAlternatives({
+          material: headerData.material.trim().toUpperCase(),
+          plant: headerData.plant.trim().toUpperCase(),
+          bomUsage: headerData.bomUsage.trim() || '1',
+          skipCache: true
+        });
+        if (altRes?.noFreeAlternative) {
+          setAutoAltState({
+            loading: false,
+            nextAlt: '',
+            noFreeAlternative: true,
+            error: 'No free alternative BOM left (highest existing alternative is 99).'
+          });
+        } else {
+          setAutoAltState({
+            loading: false,
+            nextAlt: altRes?.nextAvailableAlternative || '01',
+            noFreeAlternative: false,
+            error: ''
+          });
+        }
+      } catch (lookupErr) {
+        const errInfo = extractErrorInfo(lookupErr, 'Unable to look up next free alternative.');
+        setAutoAltState({
+          loading: false,
+          nextAlt: '',
+          noFreeAlternative: false,
+          error: errInfo.message
+        });
+      }
+    }
   };
 
   const handleExecuteCreate = async () => {
@@ -559,6 +943,13 @@ export default function CreateBomView({
     if (!preflightPassed || !preflightData) {
       toast.warning('Master data must be validated before creating the BOM.', { title: 'Validation notice' });
       return;
+    }
+    if (editedVariantItems.length > 0) {
+      const varErrs = validateVariantEditsList(editedVariantItems);
+      if (varErrs.length > 0) {
+        toast.validation(varErrs, 'Variant data validation failed');
+        return;
+      }
     }
     if (isProd) {
       if (confirmText !== 'CONFIRM') {
@@ -575,15 +966,30 @@ export default function CreateBomView({
     setExecutionResult(null);
 
     try {
+      const bomPayloadToCreate = editedVariantItems.length > 0
+        ? {
+            ...preflightData,
+            variantEdits: editedVariantItems.map(({ rowIndex, itemNo, component, changedRows }) => ({
+              rowIndex,
+              itemNo,
+              component,
+              changedRows
+            }))
+          }
+        : preflightData;
       const res = await createSingleBom({
-        bom: preflightData,
+        bom: bomPayloadToCreate,
         confirmText: isProd ? confirmText : undefined,
         reason: isProd ? businessReason : undefined
       });
       setExecutionResult(res);
       setIsConfirmModalOpen(false);
       if (res.success) {
-        toast.success(`BOM created successfully in SAP! Material: ${headerData.material}, Plant: ${headerData.plant}`);
+        const createdAltLabel = res.alternativeBom ? `, Alt: ${res.alternativeBom}` : '';
+        toast.success(`BOM created successfully in SAP! Material: ${headerData.material}, Plant: ${headerData.plant}${createdAltLabel}`);
+        if (res.variantWarning?.message) {
+          toast.warning(res.variantWarning.message, { title: 'Variant data notice' });
+        }
       }
     } catch (err) {
       const info = extractErrorInfo(err, 'BOM creation failed.');
@@ -600,12 +1006,24 @@ export default function CreateBomView({
   };
 
   const handleReset = () => {
+    const today = getTodayFormatted();
+    initialCreateSnapshotRef.current = {
+      material: '',
+      plant: '',
+      bomUsage: '1',
+      alternativeBom: '',
+      validFrom: today,
+      baseQty: '1',
+      bomStatus: '01',
+      altText: ''
+    };
+    setAutoAltState({ loading: false, nextAlt: '', noFreeAlternative: false, error: '' });
     setHeaderData({
       material: '',
       plant: '',
       bomUsage: '1',
-      alternativeBom: '01',
-      validFrom: getTodayFormatted(),
+      alternativeBom: '',
+      validFrom: today,
       baseQty: '1',
       bomStatus: '01',
       altText: ''
@@ -613,6 +1031,7 @@ export default function CreateBomView({
     setComponents([
       {
         id: 1,
+        itemNo: '0010',
         component: '',
         quantity: '1',
         itemCategory: 'L',
@@ -634,7 +1053,42 @@ export default function CreateBomView({
     setResolvedBaseUnit('');
     setExecutionResult(null);
     setShowDiscrepancies(false);
+    resetVariantState(false);
   };
+
+  const isFormDirty = React.useMemo(() => {
+    if (executionResult?.success || executionResult?.status === 'SUCCESS' || executionResult?.status === 'PARTIAL') {
+      return false;
+    }
+    const init = initialCreateSnapshotRef.current;
+    const headerDirty =
+      headerData.material !== init.material ||
+      headerData.plant !== init.plant ||
+      headerData.bomUsage !== init.bomUsage ||
+      headerData.alternativeBom !== init.alternativeBom ||
+      headerData.validFrom !== init.validFrom ||
+      headerData.baseQty !== init.baseQty ||
+      headerData.bomStatus !== init.bomStatus ||
+      headerData.altText !== init.altText;
+    if (headerDirty) return true;
+    if (components.length > 1) return true;
+    if (components.length === 1) {
+      const c = components[0];
+      if (
+        c.component !== '' ||
+        c.quantity !== '1' ||
+        c.itemCategory !== 'L' ||
+        c.storageLocation !== '' ||
+        c.referenceNumber !== '' ||
+        c.costingRelevancy !== true ||
+        c.engineering !== true
+      ) {
+        return true;
+      }
+    }
+    if (Object.keys(variantEdits).length > 0) return true;
+    return false;
+  }, [executionResult, headerData, components, variantEdits]);
 
   return (
     <div className="fiori-launchpad-root">
@@ -645,6 +1099,7 @@ export default function CreateBomView({
         subtitle="Create a new Bill of Materials header and component list"
         onBack={onBack}
         isLocked={isLocked}
+        hasUnsavedChanges={isFormDirty}
         systemKey={systemKey}
         breadcrumbs={getBreadcrumbTrail('create_bom', { onNavigateHome, onNavigateProducts, onNavigateBom, onBack }, { isLocked })}
       />
@@ -768,7 +1223,7 @@ export default function CreateBomView({
               </div>
               <div className="sap-card" style={{ padding: 16, textAlign: 'center' }}>
                 <div style={{ fontSize: 12, color: 'var(--sap-text-muted)', marginBottom: 4 }}>Alternative Created</div>
-                <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--sap-primary)' }}>
+                <div data-testid="create-result-alternative" style={{ fontSize: 24, fontWeight: 700, color: 'var(--sap-primary)' }}>
                   {executionResult.alternativeBom || headerData.alternativeBom}
                 </div>
               </div>
@@ -786,6 +1241,113 @@ export default function CreateBomView({
                 </div>
               </div>
             </div>
+
+            {/* Variant Data Results Section */}
+            {executionResult.variantResult && (() => {
+              const vr = executionResult.variantResult;
+              const variantWarning = executionResult.variantWarning || vr.warning;
+              const isUnsupported = Boolean(vr.unsupported || vr.status === 'unsupported');
+              const savedItems = sortVariantRows(vr.savedItems || []);
+              const failedItems = sortVariantRows(vr.failedItems || []);
+              const skippedItems = sortVariantRows(vr.skippedItems || []);
+              const totalRowsSaved = vr.totalRowsSaved || 0;
+              const hasItems = savedItems.length > 0 || failedItems.length > 0 || skippedItems.length > 0;
+              return (
+                <div className="rx-variant-results" data-testid="create-variant-data-section">
+                  <div className="rx-variant-results-header">
+                    <div className="rx-variant-results-title-group">
+                      <span className="rx-variant-results-title">Variant data</span>
+                      {hasItems && (
+                        <div className="rx-variant-results-badges">
+                          <span className="sap-badge sap-badge-success rx-variant-badge">
+                            {savedItems.length} saved ({totalRowsSaved} rows)
+                          </span>
+                          {failedItems.length > 0 && (
+                            <span className="sap-badge rx-variant-badge rx-variant-badge-danger">
+                              {failedItems.length} failed
+                            </span>
+                          )}
+                          {skippedItems.length > 0 && (
+                            <span className="sap-badge sap-badge-secondary rx-variant-badge">
+                              {skippedItems.length} skipped
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isUnsupported && (
+                    <div className="rx-variant-results-note">
+                      {variantWarning?.message || 'This SAP server cannot save variant data yet: the required SAP functions are not installed.'}
+                    </div>
+                  )}
+
+                  {variantWarning && !isUnsupported && (
+                    <div className="rx-variant-results-warning">
+                      <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+                      <span>{variantWarning.message}</span>
+                    </div>
+                  )}
+
+                  {hasItems && (
+                    <div className="rx-variant-table-wrap" data-testid="create-variant-table-wrap">
+                      <table className="sap-table rx-variant-results-table">
+                        <thead>
+                          <tr>
+                            <th className="rx-col-item">Item</th>
+                            <th className="rx-col-comp">Component</th>
+                            <th className="rx-col-status">Status</th>
+                            <th className="rx-col-details">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {savedItems.map((s, idx) => (
+                            <tr key={`saved-${idx}`}>
+                              <td className="rx-mono-cell">{s.item}</td>
+                              <td className="rx-mono-cell">{s.component}</td>
+                              <td><span className="rx-variant-status-saved">Saved</span></td>
+                              <td className="rx-variant-details-cell">
+                                {s.count} variant row{s.count === 1 ? '' : 's'} saved
+                              </td>
+                            </tr>
+                          ))}
+                          {failedItems.map((f, idx) => (
+                            <tr key={`failed-${idx}`}>
+                              <td className="rx-mono-cell">{f.item}</td>
+                              <td className="rx-mono-cell">{f.component}</td>
+                              <td><span className="rx-variant-status-failed">Failed</span></td>
+                              <td className="rx-variant-details-cell rx-variant-details-error">
+                                {f.reason}
+                                {f.variantCode && !f.reason?.includes(f.variantCode) && (
+                                  <span className="rx-variant-detail-sub">
+                                    Variant: {f.variantCode}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                          {skippedItems.map((sk, idx) => (
+                            <tr key={`skipped-${idx}`}>
+                              <td className="rx-mono-cell">{sk.item}</td>
+                              <td className="rx-mono-cell">{sk.component}</td>
+                              <td><span className="rx-variant-status-skipped">Skipped</span></td>
+                              <td className="rx-variant-details-cell">{sk.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {(failedItems.length > 0 || skippedItems.length > 0 || isUnsupported) && (
+                    <div className="rx-variant-remediation">
+                      You can review and fix failed or unapplied variant items in Change BOM &gt; Variant data.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Action Buttons */}
             <div style={{ display: 'flex', gap: 12 }}>
@@ -807,6 +1369,31 @@ export default function CreateBomView({
               </button>
             </div>
           </div>
+        ) : activeVariantRowData ? (
+          /* DEVIATION QUANTITY SCREEN (in place of Create BOM form) */
+          <VariantDeviationScreen
+            bom={{
+              material: String(headerData.material || '').trim().toUpperCase(),
+              materialDescription: headerVariantState.headerDescription || '',
+              plant: String(headerData.plant || '').trim().toUpperCase(),
+              bomUsage: headerData.bomUsage || '1',
+              alternative: headerData.alternativeBom.trim() || 'Auto'
+            }}
+            row={activeVariantRowData.row}
+            edits={variantEdits[activeVariantRowData.compId] || {}}
+            onEditsChange={(next) => {
+              const targetId = activeVariantRowData.compId;
+              setVariantEdits((prev) => ({ ...prev, [targetId]: next }));
+              if (next?.resolvedUnit) {
+                setComponents((prev) =>
+                  prev.map((c) => (c.id === targetId && !c.unit ? { ...c, unit: next.resolvedUnit } : c))
+                );
+              }
+            }}
+            onBack={() => setVariantTarget(null)}
+            createMode={true}
+            cache={variantMatrixCacheRef.current}
+          />
         ) : (
           /* FORM VIEW */
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20, width: '100%' }}>
@@ -882,6 +1469,9 @@ export default function CreateBomView({
                           setResolvedBaseUnit('');
                         }
                       }
+                      if (val) {
+                        runHeaderVariantCheck(val, headerData.plant || full?.werks);
+                      }
                     }}
                     hasError={Boolean((touched.material || isSubmitted) && headerErrors.material)} onPointerDown={() => handleUserInteraction('material')} onKeyDown={() => handleUserInteraction('material')}
                     aria-label="Header Material"
@@ -931,14 +1521,13 @@ export default function CreateBomView({
                 <FieldWrapper
                   label="Alternative BOM"
                   htmlFor="createBomAlt"
-                  required
                   error={(touched.alternativeBom || isSubmitted) ? headerErrors.alternativeBom || null : null}
                 >
                   <input
                     id="createBomAlt"
                     type="text"
                     className={`rx-input rx-input-mono ${headerErrors.alternativeBom ? 'rx-input-error' : ''}`}
-                    placeholder="01"
+                    placeholder="Auto (next free)"
                     maxLength={FIELD_RULES.alternativeBom.maxLength}
                     disabled={isLocked}
                     value={headerData.alternativeBom}
@@ -1004,7 +1593,7 @@ export default function CreateBomView({
                           handleHeaderChange('baseQty', sanitized);
                         }}
                         onBlur={() => handleHeaderBlur('baseQty')}
-                        style={{ height: 'var(--size-form-input-height, 36px)' }}
+                        style={{ height: 'var(--size-form-input-height)' }}
                       />
                     </FieldWrapper>
                   </div>
@@ -1024,7 +1613,7 @@ export default function CreateBomView({
                         value={resolvedBaseUnit || ''}
                         placeholder=""
                         style={{
-                          height: 'var(--size-form-input-height, 36px)',
+                          height: 'var(--size-form-input-height)',
                           backgroundColor: 'var(--color-blue-50)',
                           borderColor: 'var(--color-border)',
                           color: 'var(--color-text-secondary)',
@@ -1041,16 +1630,18 @@ export default function CreateBomView({
                   required
                   error={(touched.bomStatus || isSubmitted) ? headerErrors.bomStatus || null : null}
                 >
-                  <input
+                  <ValueHelpInput
                     id="createBomStatus"
-                    type="text"
-                    className={`rx-input rx-input-mono ${headerErrors.bomStatus ? 'rx-input-error' : ''}`}
+                    kind="bomStatus"
                     placeholder="01"
                     maxLength={FIELD_RULES.bomStatus.maxLength}
                     disabled={isLocked}
                     value={headerData.bomStatus}
                     onChange={(e) => handleHeaderChange('bomStatus', e.target.value)}
                     onBlur={() => handleHeaderBlur('bomStatus')}
+                    hasError={Boolean((touched.bomStatus || isSubmitted) && headerErrors.bomStatus)}
+                    onPointerDown={() => handleUserInteraction('bomStatus')}
+                    onKeyDown={() => handleUserInteraction('bomStatus')}
                   />
                 </FieldWrapper>
 
@@ -1094,11 +1685,11 @@ export default function CreateBomView({
                   disabled={isLocked}
                   onClick={handleAddComponent}
                   style={{
-                    height: 'var(--size-button-sm-height, 32px)',
-                    padding: '0 var(--space-12, 12px)',
-                    borderRadius: 'var(--radius-sm, 4px)',
-                    backgroundColor: 'var(--color-navy-900, #00204E)',
-                    color: '#FFFFFF',
+                    height: 'var(--size-button-sm-height)',
+                    padding: '0 var(--space-12)',
+                    borderRadius: 'var(--radius-sm)',
+                    backgroundColor: 'var(--color-navy-900)',
+                    color: 'var(--color-text-inverse)',
                     border: 'none',
                     boxShadow: 'none',
                     display: 'inline-flex',
@@ -1109,7 +1700,7 @@ export default function CreateBomView({
                     cursor: isLocked ? 'not-allowed' : 'pointer'
                   }}
                 >
-                  <Plus size={16} strokeWidth={2.4} style={{ display: 'block', lineHeight: 1, margin: 0, padding: 0, color: '#FFFFFF', stroke: '#FFFFFF' }} />
+                  <Plus size={16} strokeWidth={2.4} style={{ display: 'block', lineHeight: 1, margin: 0, padding: 0, color: 'var(--color-text-inverse)', stroke: 'var(--color-text-inverse)' }} />
                   <span>Add Component</span>
                 </Button>
               }
@@ -1117,15 +1708,32 @@ export default function CreateBomView({
               <div className="sap-table-container fiori-table-wrapper rounded-[var(--radius-md)] border border-[var(--color-border)] rx-components-table-container" style={{ maxHeight: 420, minHeight: 0, height: 'auto' }}>
                 <table className="sap-table w-full border-collapse text-[13px] rx-components-table" style={{ width: '100%', tableLayout: 'fixed' }}>
                   <colgroup>
-                    <col style={{ width: '5%' }} />
-                    <col style={{ width: '25%' }} />
-                    <col style={{ width: '10%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '13%' }} />
-                    <col style={{ width: '16%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '6%' }} />
+                    {showVariantColumn ? (
+                      <>
+                        <col style={{ width: '6%' }} />
+                        <col style={{ width: '21%' }} />
+                        <col style={{ width: '9%' }} />
+                        <col style={{ width: '7%' }} />
+                        <col style={{ width: '12%' }} />
+                        <col style={{ width: '14%' }} />
+                        <col style={{ width: '8%' }} />
+                        <col style={{ width: '9%' }} />
+                        <col style={{ width: '8%' }} />
+                        <col style={{ width: '6%' }} />
+                      </>
+                    ) : (
+                      <>
+                        <col style={{ width: '7%' }} />
+                        <col style={{ width: '23%' }} />
+                        <col style={{ width: '10%' }} />
+                        <col style={{ width: '8%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '16%' }} />
+                        <col style={{ width: '8%' }} />
+                        <col style={{ width: '9%' }} />
+                        <col style={{ width: '6%' }} />
+                      </>
+                    )}
                   </colgroup>
                   <thead>
                     <tr className="bg-[var(--table-header-bg)] border-b border-[var(--color-border)] min-h-[56px] h-[56px] sticky top-0 z-10">
@@ -1181,6 +1789,11 @@ export default function CreateBomView({
                           <span style={{ display: 'inline-block', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', textAlign: 'center' }}>Engineering <br />relevant</span>
                         </Tooltip>
                       </th>
+                      {showVariantColumn && (
+                        <th style={{ textAlign: 'center', height: 56, minHeight: 56, verticalAlign: 'middle', lineHeight: 1.25, whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', backgroundColor: 'var(--table-header-bg)' }} className="px-2 font-semibold text-[var(--color-navy-900)] sticky top-0 z-10" aria-label="Variant data">
+                          <span style={{ display: 'inline-block', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', textAlign: 'center' }}>Variant data</span>
+                        </th>
+                      )}
                       <th style={{ textAlign: 'center', height: 56, minHeight: 56, verticalAlign: 'middle', lineHeight: 1.25, whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', backgroundColor: 'var(--table-header-bg)' }} className="px-2 font-semibold text-[var(--color-navy-900)] sticky top-0 z-10" aria-label={BOM_FIELD_TOOLTIPS.action || 'Action'}>
                         <Tooltip text={BOM_FIELD_TOOLTIPS.action}>
                           <span style={{ display: 'inline-block', whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', textAlign: 'center' }}>Action</span>
@@ -1193,7 +1806,7 @@ export default function CreateBomView({
                       return (
                         <tr key={comp.id} className="border-b border-[var(--color-border-subtle)] hover:bg-[var(--color-blue-50)] h-[44px]">
                           <td style={{ textAlign: 'center', color: 'var(--sap-text-muted)' }} className="px-2 py-1.5">
-                            <span>{String((idx + 1) * 10).padStart(4, '0')}</span>
+                            <span>{comp.itemNo || String((idx + 1) * 10).padStart(4, '0')}</span>
                           </td>
                           <td className="px-2 py-1.5">
                             <ValueHelpInput
@@ -1206,6 +1819,22 @@ export default function CreateBomView({
                               isTable={true}
                               value={comp.component}
                               onChange={(e) => handleComponentChange(comp.id, 'component', e.target.value)}
+                              onSelect={(val, full) => {
+                                handleComponentChange(comp.id, 'component', val);
+                                if (full?.meins || full?.MEINS || full?.maktx || full?.MAKTX) {
+                                  setComponents((prev) =>
+                                    prev.map((c) =>
+                                      c.id === comp.id
+                                        ? {
+                                            ...c,
+                                            unit: full.meins || full.MEINS || c.unit || '',
+                                            description: full.maktx || full.MAKTX || c.description || ''
+                                          }
+                                        : c
+                                    )
+                                  );
+                                }
+                              }}
                               onBlur={() => handleComponentBlur(comp.id, 'component')}
                               hasError={Boolean(componentErrors[comp.id]?.component)}
                               aria-label={`Component ${idx + 1}`}
@@ -1225,16 +1854,26 @@ export default function CreateBomView({
                             />
                           </td>
                           <td className="px-2 py-1.5">
-                            <input
-                              type="text"
-                              className="rx-input rx-input-table text-center"
-                              maxLength={FIELD_RULES.itemCategory.maxLength}
+                            <ValueHelpInput
+                              id={`comp_itemcat_${comp.id}`}
+                              kind="itemCategory"
                               placeholder="L"
+                              maxLength={FIELD_RULES.itemCategory.maxLength}
                               disabled={isLocked}
+                              isTable={true}
+                              compact={true}
                               value={comp.itemCategory}
                               onChange={(e) => handleComponentChange(comp.id, 'itemCategory', e.target.value)}
+                              onBlur={() => handleComponentBlur(comp.id, 'itemCategory')}
+                              hasError={Boolean(componentErrors[comp.id]?.itemCategory)}
+                              title={componentErrors[comp.id]?.itemCategory || undefined}
                               aria-label={`Item Category ${idx + 1}`}
                             />
+                            {componentErrors[comp.id]?.itemCategory && (
+                              <span role="alert" className="rx-table-cell-error">
+                                {componentErrors[comp.id].itemCategory}
+                              </span>
+                            )}
                           </td>
                           <td className="px-2 py-1.5">
                             <ValueHelpInput
@@ -1287,6 +1926,36 @@ export default function CreateBomView({
                               style={{ cursor: isLocked ? 'not-allowed' : 'pointer' }}
                             />
                           </td>
+                          {showVariantColumn && (() => {
+                            const itemChangedCount = getItemVariantChangedRows(comp, variantEdits[comp.id]).length;
+                            const canOpenVariant = Boolean(comp.component?.trim() && isValidQuantity(comp.quantity)) && !isLocked;
+                            return (
+                              <td style={{ textAlign: 'center' }} className="px-2 py-1.5">
+                                <div className="rx-variant-cell-trigger">
+                                  <button
+                                    type="button"
+                                    className="rx-variant-btn"
+                                    disabled={!canOpenVariant}
+                                    onClick={() => openVariantScreen(comp)}
+                                    data-has-edits={itemChangedCount > 0 ? 'true' : undefined}
+                                    title={canOpenVariant ? 'Variant data (deviation quantities)' : 'Enter a component and quantity first'}
+                                    aria-label={`Variant data for ${comp.component || String((idx + 1) * 10).padStart(4, '0')}`}
+                                  >
+                                    <Grid3x3 size={16} strokeWidth={1.8} aria-hidden="true" />
+                                  </button>
+                                  {itemChangedCount > 0 && (
+                                    <span
+                                      className="rx-variant-edit-count"
+                                      data-testid={`variant-edit-count-${comp.id}`}
+                                      title={`${itemChangedCount} edited variant cell${itemChangedCount === 1 ? '' : 's'}`}
+                                    >
+                                      {itemChangedCount}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          })()}
                           <td style={{ textAlign: 'center' }} className="px-2 py-1.5">
                             <button
                               type="button"
@@ -1304,7 +1973,7 @@ export default function CreateBomView({
                     })}
                     {components.length === 0 && (
                       <tr>
-                        <td colSpan={9} className="sap-table-empty-row p-6 text-center text-[var(--color-text-secondary)]">
+                        <td colSpan={showVariantColumn ? 10 : 9} className="sap-table-empty-row p-6 text-center text-[var(--color-text-secondary)]">
                           Add a component to get started
                         </td>
                       </tr>
@@ -1376,129 +2045,296 @@ export default function CreateBomView({
             if (!isExecuting) setIsConfirmModalOpen(false);
           }}
           title="Confirm BOM Creation"
-          maxWidth={560}
-          width="min(560px, calc(100vw - 32px))"
-          cardClassName="confirm-bom-creation-modal-card"
+          maxWidth={760}
+          width="min(760px, calc(100vw - 32px))"
+          padding="20px"
+          style={{ maxHeight: '90vh' }}
+          cardClassName="confirm-bom-creation-modal-card rx-confirm-single-modal"
+          footer={
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, width: '100%' }}>
+              <button
+                type="button"
+                className="sap-button"
+                disabled={isExecuting}
+                onClick={() => {
+                  if (!isExecuting) setIsConfirmModalOpen(false);
+                }}
+                style={{ height: 32, padding: '0 16px', fontSize: 'var(--sap-size-button)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                ref={confirmButtonRef}
+                autoFocus
+                data-autofocus
+                className="sap-button primary"
+                disabled={isExecuting || autoAltState.loading || autoAltState.noFreeAlternative || (isProd && confirmText !== 'CONFIRM')}
+                onClick={handleExecuteCreate}
+                style={{ height: 32, padding: '0 18px', fontSize: 'var(--sap-size-button)' }}
+              >
+                {isExecuting ? (
+                  <>
+                    <Loader2 size={16} className="sap-spin" />
+                    <span>Creating BOM in SAP...</span>
+                  </>
+                ) : (
+                  'Confirm & Create'
+                )}
+              </button>
+            </div>
+          }
         >
-          <div style={{ padding: '4px 0' }} data-testid="confirm-bom-modal-content">
-            <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--sap-text-body, #334155)', lineHeight: 1.5 }}>
+          <style>{`
+            .confirm-single-header-table,
+            .confirm-single-components-table {
+              width: 100%;
+              border-collapse: collapse;
+            }
+            .confirm-single-header-table th,
+            .confirm-single-components-table th {
+              background: var(--table-header-bg);
+              color: var(--table-header-text);
+              font-size: 12px;
+              font-weight: 600;
+              padding: 0 12px;
+              height: 36px;
+              line-height: 36px;
+              text-align: left;
+              border-bottom: 1px solid var(--table-header-border);
+              white-space: nowrap;
+              box-sizing: border-box;
+            }
+            .confirm-single-header-table td,
+            .confirm-single-components-table td {
+              padding: 0 12px;
+              height: 36px;
+              vertical-align: middle;
+              font-size: 13px;
+              box-sizing: border-box;
+              white-space: nowrap;
+            }
+            @media (max-width: 640px) {
+              .confirm-single-header-table thead {
+                display: none !important;
+              }
+              .confirm-single-header-table,
+              .confirm-single-header-table tbody,
+              .confirm-single-header-table tr {
+                display: block !important;
+                width: 100% !important;
+              }
+              .confirm-single-header-table td {
+                display: flex !important;
+                justify-content: space-between !important;
+                align-items: center !important;
+                padding: 8px 12px !important;
+                height: auto !important;
+                min-height: 36px !important;
+                border-bottom: 1px solid var(--table-header-border) !important;
+                font-size: 13px !important;
+                white-space: normal !important;
+                box-sizing: border-box !important;
+              }
+              .confirm-single-header-table td:last-child {
+                border-bottom: none !important;
+              }
+              .confirm-single-header-table td::before {
+                content: attr(data-label);
+                font-family: var(--font-sans);
+                font-size: 12px;
+                font-weight: 600;
+                color: var(--sap-text-secondary);
+                margin-right: 12px;
+                flex-shrink: 0;
+              }
+            }
+          `}</style>
+
+          <div data-testid="confirm-bom-modal-content">
+            <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--sap-text-body)', lineHeight: 1.5 }}>
               You are about to create a new Bill of Materials in SAP.
             </p>
 
-            {/* Compact Two-Column Details Block */}
+            {/* Header details table */}
             <div
-              className="confirm-bom-details-grid"
-              data-testid="confirm-bom-details"
+              className="confirm-bom-header-container rx-confirm-table-container"
+              data-testid="confirm-bom-header-container"
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: '10px 16px',
-                padding: '12px 14px',
-                background: 'var(--sap-surface-subtle, #f8fafc)',
-                border: '1px solid var(--sap-border-color, #e2e8f0)',
-                borderRadius: 'var(--sap-radius-sm, 6px)',
-                marginBottom: 16,
-                fontSize: 12.5
+                border: '1px solid var(--table-header-border)',
+                borderRadius: 4,
+                overflow: 'hidden',
+                background: 'var(--sap-card-bg)',
+                marginBottom: 16
               }}
             >
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>Material</span>
-                <span data-testid="confirm-detail-material" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.material || '-'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>Plant</span>
-                <span data-testid="confirm-detail-plant" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.plant || '-'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>BOM usage</span>
-                <span data-testid="confirm-detail-usage" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.bomUsage || '-'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>Alternative</span>
-                <span data-testid="confirm-detail-alternative" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.alternativeBom || '-'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>Valid from</span>
-                <span data-testid="confirm-detail-validfrom" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.validFrom || '-'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>Base quantity</span>
-                <span data-testid="confirm-detail-baseqty" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {`${headerData.baseQty || '1'} ${resolvedBaseUnit || preflightData?.baseUnit || ''}`.trim()}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: 'var(--sap-text-muted, #64748b)', display: 'block', fontSize: 11.5, marginBottom: 2 }}>BOM status</span>
-                <span data-testid="confirm-detail-status" style={{ fontWeight: 600, fontFamily: 'var(--font-mono, monospace)', color: 'var(--sap-text-dark, #0f172a)' }}>
-                  {headerData.bomStatus || '01'}
-                </span>
-              </div>
+              <table
+                className="confirm-single-header-table rx-confirm-table"
+                data-testid="confirm-bom-header-table"
+              >
+                <thead>
+                  <tr>
+                    <th>Material</th>
+                    <th>Plant</th>
+                    <th>BOM usage</th>
+                    <th>Alternative</th>
+                    <th>Valid from</th>
+                    <th>Base quantity</th>
+                    <th>BOM status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td data-label="Material" data-testid="confirm-detail-material" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {(headerData.material || '-').toUpperCase()}
+                    </td>
+                    <td data-label="Plant" data-testid="confirm-detail-plant" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {(headerData.plant || '-').toUpperCase()}
+                    </td>
+                    <td data-label="BOM usage" data-testid="confirm-detail-usage" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {headerData.bomUsage || '1'}
+                    </td>
+                    <td data-label="Alternative" data-testid="confirm-detail-alternative" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {String(headerData.alternativeBom || '').trim()
+                        ? headerData.alternativeBom.trim().toUpperCase()
+                        : autoAltState.loading
+                          ? 'Auto (checking...)'
+                          : autoAltState.noFreeAlternative
+                            ? 'None free (99 max)'
+                            : autoAltState.nextAlt
+                              ? `Auto (next free: ${autoAltState.nextAlt})`
+                              : 'Auto (next free)'}
+                    </td>
+                    <td data-label="Valid from" data-testid="confirm-detail-validfrom" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {headerData.validFrom || '-'}
+                    </td>
+                    <td data-label="Base quantity" data-testid="confirm-detail-baseqty" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {`${headerData.baseQty || '1'} ${(resolvedBaseUnit || preflightData?.baseUnit || '').toUpperCase()}`.trim()}
+                    </td>
+                    <td data-label="BOM status" data-testid="confirm-detail-status" style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>
+                      {headerData.bomStatus || '01'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
 
-            {/* Components list as short monospace rows (max 6 visible with scroll inside) */}
+            {!String(headerData.alternativeBom || '').trim() && (
+              <div
+                className={`rx-confirm-auto-alt-note ${autoAltState.noFreeAlternative ? 'rx-confirm-auto-alt-note--error' : ''}`}
+                data-testid="confirm-auto-alt-note"
+              >
+                <div className="rx-confirm-auto-alt-title">
+                  {autoAltState.loading
+                    ? 'Alternative BOM: Auto (checking next free...)'
+                    : autoAltState.noFreeAlternative
+                      ? autoAltState.error
+                      : autoAltState.nextAlt
+                        ? `Alternative BOM: Auto (next free: ${autoAltState.nextAlt})`
+                        : 'Alternative BOM: Auto (next free)'}
+                </div>
+                {!autoAltState.noFreeAlternative && (
+                  <div className="rx-confirm-auto-alt-sub">
+                    The final number is assigned when the BOM is created
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Components section: aligned list with sticky header row */}
             <div style={{ marginBottom: 16 }}>
               <div
                 data-testid="confirm-components-heading"
                 style={{
                   fontSize: 12.5,
                   fontWeight: 600,
-                  color: 'var(--sap-text-dark, #0F172A)',
+                  color: 'var(--sap-text-dark)',
                   marginBottom: 6
                 }}
               >
                 Components ({components.length})
               </div>
               <div
-                className="confirm-bom-components-container"
+                className="confirm-bom-components-container rx-confirm-table-container"
                 data-testid="confirm-bom-components-container"
                 style={{
-                  maxHeight: 180,
+                  maxHeight: 252,
                   overflowY: 'auto',
-                  overflowX: 'hidden',
-                  border: '1px solid var(--sap-border-color, #e2e8f0)',
-                  borderRadius: 'var(--sap-radius-sm, 6px)',
-                  background: 'var(--sap-surface-subtle, #f8fafc)',
-                  padding: 4
+                  overflowX: 'auto',
+                  border: '1px solid var(--table-header-border)',
+                  borderRadius: 4,
+                  background: 'var(--sap-card-bg)'
                 }}
               >
-                {components.map((c, idx) => {
-                  const itemNo = c.itemNo || String((idx + 1) * 10).padStart(4, '0');
-                  const compMat = (c.component || '-').trim();
-                  const qty = (c.quantity || '1').trim();
-                  const cat = (c.itemCategory || 'L').trim();
-                  const loc = (c.storageLocation || '-').trim();
-                  return (
-                    <div
-                      key={c.id || idx}
-                      data-testid={`confirm-component-row-${idx}`}
+                <table
+                  className="confirm-single-components-table rx-confirm-table"
+                  data-testid="confirm-bom-components-table"
+                  style={{
+                    minWidth: 540
+                  }}
+                >
+                  <thead>
+                    <tr
                       style={{
-                        fontFamily: 'var(--font-mono, monospace)',
-                        fontSize: 12,
-                        padding: '5px 8px',
-                        borderRadius: 'var(--sap-radius-xs, 4px)',
-                        background: idx % 2 === 0 ? 'var(--sap-card-bg, #ffffff)' : 'transparent',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        color: 'var(--sap-text-dark, #0f172a)'
+                        position: 'sticky',
+                        top: 0,
+                        zIndex: 2
                       }}
                     >
-                      {`${itemNo}  ${compMat}  Qty ${qty}  Cat ${cat}  Loc ${loc}`}
-                    </div>
-                  );
-                })}
+                      <th style={{ width: 60 }}>Item</th>
+                      <th>Component</th>
+                      <th style={{ width: 80 }}>Quantity</th>
+                      <th style={{ width: 110 }}>Item category</th>
+                      <th style={{ width: 130 }}>Storage location</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortBomComponents(components).map((c, idx) => {
+                      const itemNo = c.itemNo || String((idx + 1) * 10).padStart(4, '0');
+                      const compMat = (c.component || '-').trim().toUpperCase();
+                      const qty = (c.quantity || '1').trim();
+                      const cat = (c.itemCategory || 'L').trim().toUpperCase();
+                      const loc = (c.storageLocation || '-').trim().toUpperCase();
+                      return (
+                        <tr
+                          key={c.id || idx}
+                          data-testid={`confirm-component-row-${idx}`}
+                          style={{
+                            borderBottom: idx === components.length - 1 ? 'none' : '1px solid var(--table-header-border)'
+                          }}
+                        >
+                          <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>{itemNo}</td>
+                          <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240 }} title={compMat}>{compMat}</td>
+                          <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>{qty}</td>
+                          <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>{cat}</td>
+                          <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--sap-text-dark)' }}>{loc}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
+
+            {editedVariantItems.length > 0 && (
+              <div className="rx-confirm-variant-section" data-testid="confirm-variant-data-section">
+                <div className="rx-confirm-variant-heading">
+                  Variant data ({editedVariantItems.length} item{editedVariantItems.length === 1 ? '' : 's'})
+                </div>
+                <div className="rx-confirm-variant-list">
+                  {editedVariantItems.map((itm) => (
+                    <div key={itm.rowId} className="rx-confirm-variant-row" data-testid={`confirm-variant-item-${itm.itemNo}`}>
+                      <span className="rx-confirm-variant-item">
+                        Item {itm.itemNo} · {itm.component}
+                      </span>
+                      <span className="rx-confirm-variant-count">
+                        {itm.changedRows.length} cell{itm.changedRows.length === 1 ? '' : 's'} to save
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {isProd && (
               <div
@@ -1542,39 +2378,6 @@ export default function CreateBomView({
                 </div>
               </div>
             )}
-
-            <div className="sap-toolbar" style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
-              <button
-                type="button"
-                className="sap-button"
-                disabled={isExecuting}
-                onClick={() => {
-                  if (!isExecuting) setIsConfirmModalOpen(false);
-                }}
-                style={{ height: 32, padding: '0 16px', fontSize: 'var(--sap-size-button)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                ref={confirmButtonRef}
-                autoFocus
-                data-autofocus
-                className="sap-button primary"
-                disabled={isExecuting}
-                onClick={handleExecuteCreate}
-                style={{ height: 32, padding: '0 18px', fontSize: 'var(--sap-size-button)' }}
-              >
-                {isExecuting ? (
-                  <>
-                    <Loader2 size={16} className="sap-spin" />
-                    <span>Creating BOM in SAP...</span>
-                  </>
-                ) : (
-                  'Confirm & Create'
-                )}
-              </button>
-            </div>
           </div>
         </Modal>
       </PageContainer>

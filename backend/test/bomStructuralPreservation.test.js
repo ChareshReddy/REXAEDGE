@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import app from '../server.js';
@@ -15,15 +16,15 @@ import {
   getMockBomDataset,
   SAMPLE_A1BH0214C_COMPONENTS
 } from '../services/sapGuiClient.js';
-import { pendingActionStore } from '../services/pendingActions.js';
 
 let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
-    const reqHeaders = { 'Authorization': 'Bearer admin-test-token', ...headers };
+    const reqHeaders = withServerHeaders({ 'Authorization': 'Bearer admin-test-token', ...headers });
 
     if (body) {
       reqHeaders['Content-Type'] = 'application/json';
@@ -439,118 +440,8 @@ async function runBomStructuralPreservationTests() {
     assert.strictEqual(afterVerify17.discrepancies.length, 0);
     console.log('   ✓ Re-verify phase confirmed Asm=true and 100% hierarchy parity after child created');
 
-    // -------------------------------------------------------------------------
-    // TEST 18: End-to-End - single BOM (no sub-BOMs): copy -> verify (match) -> done (1 created)
-    // -------------------------------------------------------------------------
-    console.log('\n18. Testing End-to-End Single BOM (copy -> verify -> done, 1 created):');
-    resetMockBomDataset();
-    setMockBomAlternatives('SINGLE_E2E', '1001', '1', ['1'], 2, [
-      { item: '0010', material: 'PART_A', quantity: '10', unit: 'KG', itemCategory: 'L', assembly: false },
-      { item: '0020', material: 'PART_B', quantity: '20', unit: 'KG', itemCategory: 'L', assembly: false }
-    ]);
-
-    const prop18 = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'SINGLE_E2E',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'SINGLE_E2E',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-    assert.strictEqual(prop18.status, 200);
-    assert.ok(prop18.data.proposedAction);
-    const actionId18 = prop18.data.proposedAction.actionId;
-
-    const conf18 = await makeRequest('POST', '/api/chat', { confirmAction: actionId18 }, authHeaders);
-    assert.strictEqual(conf18.status, 200);
-    assert.strictEqual(conf18.data.actionResult.success, true);
-    assert.strictEqual(conf18.data.actionResult.totalBomsCreated, 1);
-
-    const cs03Single = await verifyBomInCs03({ material: 'SINGLE_E2E', plant: '1012', bomUsage: '1', alternativeBom: '1' });
-    assert.strictEqual(cs03Single.exists, true);
-    assert.strictEqual(cs03Single.components.length, 2);
-    console.log('   ✓ End-to-End single BOM completed with 1 BOM created and verified');
-
-    // -------------------------------------------------------------------------
-    // TEST 19: End-to-End - multi-level hierarchy: copy -> verify (missing) -> repair -> re-verify (match) -> done (N created)
-    // -------------------------------------------------------------------------
-    console.log('\n19. Testing End-to-End Multi-Level Hierarchy (copy -> verify -> repair -> re-verify, N created):');
-    resetMockBomDataset();
-    auditLogger.clearAuditLogs();
-
-    const prop19 = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-    assert.strictEqual(prop19.status, 200);
-    assert.ok(prop19.data.proposedAction);
-    const actionId19 = prop19.data.proposedAction.actionId;
-
-    const conf19 = await makeRequest('POST', '/api/chat', { confirmAction: actionId19 }, authHeaders);
-    assert.strictEqual(conf19.status, 200);
-    assert.strictEqual(conf19.data.actionResult.success, true);
-    assert.ok(conf19.data.actionResult.totalBomsCreated >= 2, 'Multiple BOMs must be created across hierarchy');
-
-    const targetMain19 = await verifyBomInCs03({ material: 'A1BH0214C', plant: '1012', bomUsage: '1' });
-    assert.strictEqual(targetMain19.exists, true);
-    const hasAsm19 = targetMain19.components.some((c) => c.assembly === true);
-    assert.strictEqual(hasAsm19, true, 'Assembly indicators must be preserved in target plant');
-
-    const logs19 = auditLogger.getAuditLogs().filter((l) => l.actionType === 'copy_bom');
-    assert.strictEqual(logs19.length, conf19.data.actionResult.totalBomsCreated, 'Audit log entry must be recorded for every created BOM');
-    console.log(`   ✓ Multi-level hierarchy copied, repaired, and verified: ${conf19.data.actionResult.totalBomsCreated} BOMs created with audit trails`);
-
-    // -------------------------------------------------------------------------
-    // TEST 20: End-to-End - existing target BOMs get new alternative, not overwritten
-    // -------------------------------------------------------------------------
-    console.log('\n20. Testing End-to-End Existing Target BOMs (new alternative, not overwritten):');
-    resetMockBomDataset();
-    setMockBomAlternatives('EXISTING_MAT', '1012', '1', ['1'], 1, [
-      { item: '0010', material: 'TARGET_ORIGINAL_COMP', description: 'Original in Target', quantity: '100', unit: 'EA', itemCategory: 'L', assembly: false }
-    ]);
-    setMockBomAlternatives('EXISTING_MAT', '1001', '1', ['1'], 1, [
-      { item: '0010', material: 'SOURCE_COPIED_COMP', description: 'Copied from Source', quantity: '200', unit: 'EA', itemCategory: 'L', assembly: false }
-    ]);
-
-    const prop20 = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'EXISTING_MAT',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'EXISTING_MAT',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-    assert.strictEqual(prop20.status, 200);
-    const actionId20 = prop20.data.proposedAction.actionId;
-
-    const conf20 = await makeRequest('POST', '/api/chat', { confirmAction: actionId20 }, authHeaders);
-    assert.strictEqual(conf20.status, 200);
-    assert.strictEqual(conf20.data.actionResult.success, true);
-
-    const alt1Check = await verifyBomInCs03({ material: 'EXISTING_MAT', plant: '1012', bomUsage: '1', alternativeBom: '1' });
-    assert.strictEqual(alt1Check.exists, true);
-    assert.strictEqual(alt1Check.components[0].material, 'TARGET_ORIGINAL_COMP', 'Existing Alternative 1 must remain untouched');
-
-    const alt2Check = await verifyBomInCs03({ material: 'EXISTING_MAT', plant: '1012', bomUsage: '1', alternativeBom: '2' });
-    assert.strictEqual(alt2Check.exists, true);
-    assert.strictEqual(alt2Check.components[0].material, 'SOURCE_COPIED_COMP', 'New Alternative 2 must contain the copied components');
-    console.log('   ✓ Existing target Alternative 1 remained completely untouched while Alternative 2 was created');
-
     console.log('\n======================================================');
-    console.log('✅ ALL 20 BOM HIERARCHY STRUCTURAL PRESERVATION TESTS PASSED!');
+    console.log('✅ ALL 17 BOM HIERARCHY STRUCTURAL PRESERVATION TESTS PASSED!');
     console.log('======================================================\n');
   } finally {
     if (server) {

@@ -80,7 +80,7 @@ test.describe('Create Single BOM - Base Unit of Measure (UOM) Resolution', () =>
 
     // Click Validate Master Data
     await page.click('button:has-text("Validate Master Data")');
-    await expect(page.locator('text=Pre-flight passed')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('text=Validation passed')).toBeVisible({ timeout: 10000 });
 
     expect(capturedPayload).not.toBeNull();
     expect(capturedPayload.bom.baseUnit).toBe('PAA');

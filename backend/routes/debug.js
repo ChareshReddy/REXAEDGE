@@ -4,8 +4,19 @@ import { getMockDataCache, fetchRealSapEntityData, isMockMode } from '../service
 import { compareEntitySchemaWithSapRecord } from '../services/schemaValidator.js';
 import { sessionStore } from '../services/sessionStore.js';
 import { decryptCredentials } from '../services/encryption.js';
+import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = express.Router();
+
+// Diagnostics are off in production unless explicitly enabled, and always admin-only.
+router.use((req, res, next) => {
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_DEBUG_ROUTES !== 'true') {
+    return res.status(404).json({ error: 'Endpoint not found' });
+  }
+  return next();
+});
+router.use(requireAuth);
+router.use(requireAdmin);
 
 /**
  * Extracts session credentials from cookie if available

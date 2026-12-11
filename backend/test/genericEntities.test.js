@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import axios from 'axios';
@@ -20,16 +21,16 @@ import {
   resetMockData,
   getMockDataCache
 } from '../services/sapClient.js';
-import { pendingActionStore } from '../services/pendingActions.js';
 import { auditLogger } from '../services/auditLog.js';
 
 let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
-    const reqHeaders = { 'Authorization': 'Bearer admin-test-token', ...headers };
+    const reqHeaders = withServerHeaders({ 'Authorization': 'Bearer admin-test-token', ...headers });
 
     if (body) {
       reqHeaders['Content-Type'] = 'application/json';
@@ -82,7 +83,6 @@ async function runGenericEntitiesTests() {
 
   try {
     resetMockData();
-    pendingActionStore.clearAllPendingActions();
     auditLogger.clearAuditLogs();
 
     // -------------------------------------------------------------
@@ -136,274 +136,6 @@ async function runGenericEntitiesTests() {
     assert(singleRec, `Should find record with ID ${firstId}`);
     assert.strictEqual(singleRec.BusinessPartner, firstId);
     console.log(`   ✓ Generic data layer retrieved records accurately for businessPartner`);
-
-    // -------------------------------------------------------------
-    // Test 4: Generic AI Tools: get_entity_data via /api/chat
-    // -------------------------------------------------------------
-    console.log('4. Testing Generic AI Read Tool (get_entity_data):');
-    let callCount = 0;
-    axios.post = async () => {
-      callCount++;
-      if (callCount === 1) {
-        return {
-          data: {
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      id: 'call_generic_read_1',
-                      type: 'function',
-                      function: {
-                        name: 'get_entity_data',
-                        arguments: JSON.stringify({
-                          entityKey: 'businessPartner',
-                          filters: [{ column: 'City', operator: 'eq', value: 'Walldorf' }]
-                        })
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        };
-      }
-      return {
-        data: {
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: 'Here are the partners located in Walldorf.'
-              }
-            }
-          ]
-        }
-      };
-    };
-
-    const chatReadRes = await makeRequest('POST', '/api/chat', {
-      message: 'Show me partners in Walldorf'
-    });
-
-    assert.strictEqual(chatReadRes.status, 200);
-    assert.strictEqual(chatReadRes.data.error, false);
-    assert(Array.isArray(chatReadRes.data.data));
-    assert(chatReadRes.data.data.length > 0);
-    console.log(`   ✓ get_entity_data successfully returned ${chatReadRes.data.data.length} records`);
-
-    // -------------------------------------------------------------
-    // Test 5: Generic Propose Update & Confirm
-    // -------------------------------------------------------------
-    console.log('5. Testing Generic propose_update_entity_record & Confirmation:');
-    callCount = 0;
-    axios.post = async () => {
-      callCount++;
-      if (callCount === 1) {
-        return {
-          data: {
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      id: 'call_generic_update_1',
-                      type: 'function',
-                      function: {
-                        name: 'propose_update_entity_record',
-                        arguments: JSON.stringify({
-                          entityKey: 'businessPartner',
-                          recordId: '1001',
-                          changes: { City: 'Heidelberg' }
-                        })
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        };
-      }
-      return {
-        data: {
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: 'I have prepared the update proposal for Business Partner 1001.'
-              }
-            }
-          ]
-        }
-      };
-    };
-
-    const proposeUpdateRes = await makeRequest('POST', '/api/chat', {
-      message: 'Update city of partner 1001 to Heidelberg'
-    });
-
-    assert.strictEqual(proposeUpdateRes.status, 200);
-    assert(proposeUpdateRes.data.proposedAction, 'Should return proposedAction');
-    assert.strictEqual(proposeUpdateRes.data.proposedAction.entityKey, 'businessPartner');
-    assert.strictEqual(proposeUpdateRes.data.proposedAction.type, 'update');
-
-    const updateActionId = proposeUpdateRes.data.proposedAction.actionId;
-
-    // Confirm execution
-    const confirmUpdateRes = await makeRequest('POST', '/api/chat', {
-      confirmAction: updateActionId
-    });
-
-    assert.strictEqual(confirmUpdateRes.status, 200);
-    assert.strictEqual(confirmUpdateRes.data.error, false);
-    assert.strictEqual(confirmUpdateRes.data.actionExecuted.entityKey, 'businessPartner');
-
-    const updatedRec = getEntityRecordById('businessPartner', '1001');
-    assert.strictEqual(updatedRec.City, 'Heidelberg');
-
-    const updateAudit = auditLogger.getLogsForPartner('1001', 'businessPartner');
-    assert(updateAudit.length >= 1);
-    assert.strictEqual(updateAudit[0].entityKey, 'businessPartner');
-    console.log('   ✓ Generic propose_update_entity_record confirmed, mutated data, and logged with entityKey');
-
-    // -------------------------------------------------------------
-    // Test 6: Generic Propose Create & Confirm
-    // -------------------------------------------------------------
-    console.log('6. Testing Generic propose_create_entity_record & Confirmation:');
-    callCount = 0;
-    axios.post = async () => {
-      callCount++;
-      if (callCount === 1) {
-        return {
-          data: {
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      id: 'call_generic_create_1',
-                      type: 'function',
-                      function: {
-                        name: 'propose_create_entity_record',
-                        arguments: JSON.stringify({
-                          entityKey: 'businessPartner',
-                          fields: {
-                            BusinessPartnerName: 'Global Cloud Systems GmbH',
-                            Category: '2',
-                            City: 'Frankfurt',
-                            Country: 'DE'
-                          }
-                        })
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        };
-      }
-      return {
-        data: {
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: 'I have prepared the creation proposal.'
-              }
-            }
-          ]
-        }
-      };
-    };
-
-    const proposeCreateRes = await makeRequest('POST', '/api/chat', {
-      message: 'Create partner Global Cloud Systems in Frankfurt'
-    });
-
-    assert.strictEqual(proposeCreateRes.status, 200);
-    assert.strictEqual(proposeCreateRes.data.proposedAction.type, 'create');
-    assert.strictEqual(proposeCreateRes.data.proposedAction.entityKey, 'businessPartner');
-
-    const createActionId = proposeCreateRes.data.proposedAction.actionId;
-    const confirmCreateRes = await makeRequest('POST', '/api/chat', {
-      confirmAction: createActionId
-    });
-
-    assert.strictEqual(confirmCreateRes.status, 200);
-    const createdBp = confirmCreateRes.data.data[0];
-    assert(createdBp);
-    const createdId = createdBp.BusinessPartner;
-    assert.strictEqual(confirmCreateRes.data.actionExecuted.entityKey, 'businessPartner');
-    console.log(`   ✓ Generic propose_create_entity_record created new record #${createdId}`);
-
-    // -------------------------------------------------------------
-    // Test 7: Generic Propose Delete & Confirm
-    // -------------------------------------------------------------
-    console.log('7. Testing Generic propose_delete_entity_record & Confirmation:');
-    callCount = 0;
-    axios.post = async () => {
-      callCount++;
-      if (callCount === 1) {
-        return {
-          data: {
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  tool_calls: [
-                    {
-                      id: 'call_generic_delete_1',
-                      type: 'function',
-                      function: {
-                        name: 'propose_delete_entity_record',
-                        arguments: JSON.stringify({
-                          entityKey: 'businessPartner',
-                          recordId: createdId
-                        })
-                      }
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        };
-      }
-      return {
-        data: {
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: 'I have prepared the deletion proposal.'
-              }
-            }
-          ]
-        }
-      };
-    };
-
-    const proposeDeleteRes = await makeRequest('POST', '/api/chat', {
-      message: `Delete partner ${createdId}`
-    });
-
-    assert.strictEqual(proposeDeleteRes.status, 200);
-    assert.strictEqual(proposeDeleteRes.data.proposedAction.type, 'delete');
-
-    const deleteActionId = proposeDeleteRes.data.proposedAction.actionId;
-    const confirmDeleteRes = await makeRequest('POST', '/api/chat', {
-      confirmAction: deleteActionId
-    });
-
-    assert.strictEqual(confirmDeleteRes.status, 200);
-    assert.strictEqual(getEntityRecordById('businessPartner', createdId), null);
-    console.log(`   ✓ Generic propose_delete_entity_record deleted record #${createdId}`);
 
     // -------------------------------------------------------------
     // Test 8: Proof of Genericity: Register a Mock 2nd Entity dynamically

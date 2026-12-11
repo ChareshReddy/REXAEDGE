@@ -3,7 +3,9 @@
  *
  * Normalizes API error responses and Axios errors into a consistent format:
  * { code, title, message, hint, errorRef, retryable }
+ * Messages are passed through readableMessage, so raw SAP codes never reach the screen.
  */
+import { readableMessage } from './readableMessage.js';
 
 function stripLeadingEmoji(str) {
   if (typeof str !== 'string') return str;
@@ -11,6 +13,11 @@ function stripLeadingEmoji(str) {
 }
 
 export function extractErrorInfo(err, fallbackMessage = 'An error occurred') {
+  const info = extractErrorInfoRaw(err, fallbackMessage);
+  return { ...info, message: readableMessage(info.message) };
+}
+
+function extractErrorInfoRaw(err, fallbackMessage = 'An error occurred') {
   if (!err) {
     return {
       code: 'UNKNOWN',
@@ -26,13 +33,26 @@ export function extractErrorInfo(err, fallbackMessage = 'An error occurred') {
   if (err && typeof err === 'object' && !err.response && !err.isAxiosError && (err.title || err.code || err.hint)) {
     const rawMsg = stripLeadingEmoji(err.message || err.error || fallbackMessage);
     const execMatch = typeof rawMsg === 'string' ? rawMsg.match(/^execution failed:\s*(.*)/i) : null;
+    let resolvedTitle = stripLeadingEmoji(execMatch ? 'Execution failed' : (err.title || 'Error'));
+    let resolvedMsg = execMatch ? (execMatch[1].trim() || 'Operation failed') : rawMsg;
+
+    const lowerRaw = String(resolvedMsg || '').toLowerCase();
+    if (err.code === 'BDC_RECORDING_REQUIRED' || lowerRaw.includes('bdc_recording_required') || lowerRaw.includes('pending shdb recording')) {
+      console.warn('[friendlyError] BDC_RECORDING_REQUIRED technical details:', rawMsg);
+      resolvedTitle = 'Action not supported on this SAP screen';
+      resolvedMsg = rawMsg && !lowerRaw.includes('pending shdb recording')
+        ? rawMsg
+        : 'This operation is not supported by the current SAP CS02 screen recording.';
+    }
+
+    const isSapLock = err.code === 'BOM_LOCKED' || lowerRaw.includes('locked in sap');
     return {
       code: err.code || (execMatch ? 'EXECUTION_FAILED' : 'UNKNOWN'),
-      title: stripLeadingEmoji(execMatch ? 'Execution failed' : (err.title || 'Error')),
-      message: execMatch ? (execMatch[1].trim() || 'Operation failed') : rawMsg,
+      title: isSapLock ? 'BOM locked' : resolvedTitle,
+      message: resolvedMsg,
       hint: err.hint || null,
       errorRef: err.error_ref || err.errorRef || null,
-      retryable: err.retryable !== false
+      retryable: isSapLock ? false : (err.retryable !== false)
     };
   }
 
@@ -42,12 +62,27 @@ export function extractErrorInfo(err, fallbackMessage = 'An error occurred') {
     let rawMsg = data.message || (typeof data.error === 'string' ? data.error : null) || data.reply || fallbackMessage;
     rawMsg = stripLeadingEmoji(rawMsg);
     const execMatch = typeof rawMsg === 'string' ? rawMsg.match(/^execution failed:\s*(.*)/i) : null;
-    const resolvedTitle = stripLeadingEmoji(
+    let resolvedTitle = stripLeadingEmoji(
       execMatch
         ? 'Execution failed'
         : (data.title || (data.code === 'VALIDATION_ERROR' ? 'Validation notice' : 'Error'))
     );
-    const resolvedMsg = execMatch ? (execMatch[1].trim() || 'Operation failed') : rawMsg;
+    let resolvedMsg = execMatch ? (execMatch[1].trim() || 'Operation failed') : rawMsg;
+
+    const lowerRaw = String(resolvedMsg || '').toLowerCase();
+    const isSapLock = data.code === 'BOM_LOCKED' || lowerRaw.includes('locked in sap');
+    if (lowerRaw.includes('incompatible call rejected') || lowerRaw.includes('2295840') || lowerRaw.includes('incompatible function')) {
+      resolvedTitle = 'Change BOM not enabled';
+      resolvedMsg = 'Your SAP system does not allow Change BOM from RexaEdge yet. Ask your SAP team to enable it.';
+    } else if (data.code === 'BDC_RECORDING_REQUIRED' || lowerRaw.includes('bdc_recording_required') || lowerRaw.includes('pending shdb recording')) {
+      console.warn('[friendlyError] BDC_RECORDING_REQUIRED technical details:', rawMsg);
+      resolvedTitle = 'Action not supported on this SAP screen';
+      resolvedMsg = rawMsg && !lowerRaw.includes('pending shdb recording')
+        ? rawMsg
+        : 'This operation is not supported by the current SAP CS02 screen recording.';
+    } else if (isSapLock) {
+      resolvedTitle = 'BOM locked';
+    }
 
     return {
       code: data.code || (execMatch ? 'EXECUTION_FAILED' : 'UNKNOWN'),
@@ -55,13 +90,24 @@ export function extractErrorInfo(err, fallbackMessage = 'An error occurred') {
       message: resolvedMsg,
       hint: data.hint || null,
       errorRef: data.error_ref || data.errorRef || null,
-      retryable: data.retryable !== undefined ? Boolean(data.retryable) : true
+      retryable: isSapLock ? false : (data.retryable !== undefined ? Boolean(data.retryable) : true)
     };
   }
 
   // 3. String error response
   if (typeof data === 'string' && data.trim()) {
     const cleanStr = stripLeadingEmoji(data.trim());
+    const lowerClean = cleanStr.toLowerCase();
+    if (lowerClean.includes('incompatible call rejected') || lowerClean.includes('2295840') || lowerClean.includes('incompatible function')) {
+      return {
+        code: 'SAP_NOT_AVAILABLE',
+        title: 'Change BOM not enabled',
+        message: 'Your SAP system does not allow Change BOM from RexaEdge yet. Ask your SAP team to enable it.',
+        hint: null,
+        errorRef: null,
+        retryable: false
+      };
+    }
     const execMatch = cleanStr.match(/^execution failed:\s*(.*)/i);
     return {
       code: execMatch ? 'EXECUTION_FAILED' : 'UNKNOWN',

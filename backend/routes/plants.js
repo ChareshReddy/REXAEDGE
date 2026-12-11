@@ -1,10 +1,12 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { requireAuth, requireServerAccess, requireModuleAccess, requireAppPermission } from '../middleware/auth.js';
+import { requireServerOwner } from '../middleware/serverOwnership.js';
 import { MODULE_KEYS } from '../config/modules.js';
 import { getPlants } from '../services/plantService.js';
 import { f4CacheService } from '../services/f4CacheService.js';
 import { sendFriendlyError } from '../utils/friendlyError.js';
+import { traceMiddlewareStep } from '../utils/rfcTrace.js';
 
 const router = express.Router();
 
@@ -20,8 +22,18 @@ export const plantRateLimiter = rateLimit({
   }
 });
 
-// Enforce authentication, BOM module enablement, and server access
+export const tracedPlantRateLimiter = (req, res, next) => {
+  const trace = traceMiddlewareStep(req, 'plantRateLimiter');
+  plantRateLimiter(req, res, (err) => {
+    trace.end();
+    if (err) return next(err);
+    next();
+  });
+};
+
+// Enforce authentication, server ownership, BOM module enablement, and server access
 router.use(requireAuth);
+router.use(requireServerOwner);
 router.use(requireModuleAccess(MODULE_KEYS.BOM));
 router.use(requireAppPermission('bom.*'));
 
@@ -29,7 +41,7 @@ router.use(requireAppPermission('bom.*'));
  * GET /api/plants?q=&material=&refresh=true|false
  * Fetches SAP plant definitions from T001W with long-TTL caching and material extension status.
  */
-router.get('/', plantRateLimiter, async (req, res) => {
+router.get('/', tracedPlantRateLimiter, async (req, res) => {
   const abortController = new AbortController();
   req.on('close', () => {
     if (!res.writableEnded) {
@@ -49,6 +61,7 @@ router.get('/', plantRateLimiter, async (req, res) => {
       serverId,
       lookupType: 'plants',
       query: `${q || ''}:${material || ''}`,
+      signal: abortController.signal,
       fetchFn: () => getPlants({
         server: req.selectedServer,
         q,

@@ -67,19 +67,19 @@ test.describe('MARC Informational Notes Classification & Toast Suite', () => {
     // var(--color-success-bg) is #F0FDF4 -> rgb(240, 253, 244) or #ECFDF3 -> rgb(236, 253, 243)
     expect(['rgb(240, 253, 244)', 'rgb(236, 253, 243)']).toContain(toastBg);
 
-    // 2. Title must be "Pre-flight passed"
+    // 2. Title must be "Validation passed"
     const toastTitle = successToast.locator('.sap-toast-title');
-    await expect(toastTitle).toHaveText('Pre-flight passed');
+    await expect(toastTitle).toHaveText('Validation passed');
 
     // 3. Message must be "Material master data, units and SAP simulation verified."
     const toastMsg = successToast.locator('.sap-toast-message');
-    await expect(toastMsg).toContainText('Material master data, units and SAP simulation verified.');
+    await expect(toastMsg).toContainText('Materials, units and plant data are OK in SAP');
 
     // 4. Notes must be visible in muted neutral text (13px, no amber, no warning icon)
     const noteItems = successToast.locator('.sap-toast-note-item');
     await expect(noteItems).toHaveCount(2);
-    await expect(noteItems.first()).toContainText('Note: A1BH0214C is not extended to plant 1010 (MARC).');
-    await expect(noteItems.nth(1)).toContainText('Note: C3DH0416E is not extended to plant 1010 (MARC).');
+    await expect(noteItems.first()).toContainText('Note: A1BH0214C is not extended to plant 1010.');
+    await expect(noteItems.nth(1)).toContainText('Note: C3DH0416E is not extended to plant 1010.');
 
     const noteColor = await noteItems.first().evaluate((el) => window.getComputedStyle(el).color);
     // rgb(74, 95, 119) is #4A5F77

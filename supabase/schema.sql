@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS public.sap_servers (
   client TEXT NOT NULL,
   lang TEXT NOT NULL DEFAULT 'EN',
   environment TEXT NOT NULL CHECK (environment IN ('SANDBOX', 'DEV', 'QA', 'PROD')),
-  router TEXT DEFAULT '/H/103.206.249.51/H/',
+  router TEXT DEFAULT NULL,
   gwserv TEXT DEFAULT '3309',
   is_active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
@@ -98,9 +98,9 @@ CREATE TRIGGER on_auth_user_created
 -- 7. Seed Initial Default SAP Servers
 INSERT INTO public.sap_servers (name, ashost, sysnr, client, lang, environment, router, gwserv, is_active)
 VALUES
-  ('Relaxo S4A Sandbox', '192.168.12.241', '09', '500', 'EN', 'DEV', '/H/103.206.249.51/H/', '3309', true),
-  ('Enterprise Staging QA', '192.168.12.242', '01', '200', 'EN', 'QA', '/H/103.206.249.51/H/', '3301', true),
-  ('Global S/4HANA Production', '192.168.12.250', '00', '100', 'EN', 'PROD', '/H/103.206.249.51/H/', '3300', true)
+  ('SAP Sandbox (example)', 'sap-host.example.local', '09', '500', 'EN', 'DEV', '/H/saprouter.example.com/H/', '3309', true),
+  ('Enterprise Staging QA', 'sap-host.example.local', '01', '200', 'EN', 'QA', '/H/saprouter.example.com/H/', '3301', true),
+  ('Global S/4HANA Production', 'sap-host.example.local', '00', '100', 'EN', 'PROD', '/H/saprouter.example.com/H/', '3300', true)
 ON CONFLICT DO NOTHING;
 
 -- 8. Create Server Modules Table

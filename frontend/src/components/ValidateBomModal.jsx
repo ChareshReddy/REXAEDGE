@@ -66,14 +66,23 @@ export default function ValidateBomModal({
       isOpen={isOpen}
       onClose={onClose}
       title="Validate BOM"
-      subtitle="Check that a material and its BOM are ready in SAP before you create or copy."
+      subtitle="Check a material and its BOM are ready in SAP"
       icon={ShieldCheck}
-      iconColor="var(--color-blue-600, #02579A)"
-      iconBadgeBg="var(--color-blue-100, #EEF4F9)"
-      iconBadgeBorder="var(--color-blue-300, #B3CDE0)"
+      iconColor="var(--color-blue-600)"
+      iconBadgeBg="var(--color-blue-100)"
+      iconBadgeBorder="var(--color-blue-200)"
       isLoading={isLoading}
       maxWidth={460}
-      padding="16px 20px"
+      footer={
+        <button
+          type="button"
+          className="sap-button"
+          onClick={onClose}
+          disabled={isLoading}
+        >
+          Close
+        </button>
+      }
     >
       <div style={{ minHeight: 'auto' }}>
         <form onSubmit={handleValidate} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -199,19 +208,6 @@ export default function ValidateBomModal({
             </div>
           </div>
         )}
-
-        {/* Modal Footer Controls */}
-        <div className="sap-toolbar" style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end', borderTop: '1px solid var(--sap-border-color)', paddingTop: 10 }}>
-          <button
-            type="button"
-            className="sap-button"
-            onClick={onClose}
-            disabled={isLoading}
-            style={{ height: 30, fontSize: 'var(--sap-size-button)', padding: '0 16px' }}
-          >
-            Close
-          </button>
-        </div>
       </div>
     </Modal>
   );

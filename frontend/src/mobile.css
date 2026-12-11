@@ -1,0 +1,191 @@
+/* ============================================================================
+   PHONE & TABLET FIXES — loaded last (main.jsx) so these win over older rules
+   in index.css / sap-theme.css / ui.css that were written for desktop first.
+   Scoped to app classes only; every value comes from tokens.css.
+   ============================================================================ */
+
+/* Tablets and phones (touch screens) */
+@media (max-width: 1024px) {
+  /* My Servers "Default" radio: the touch-target rule makes every button 44px tall,
+     which stretched this 16px circle into an oval. Keep it round. */
+  button.rx-default-radio {
+    width: var(--space-20) !important;
+    height: var(--space-20) !important;
+    min-width: var(--space-20) !important;
+    min-height: var(--space-20) !important;
+  }
+
+  /* Page header back button: keep 32px visual size even under touch-target rules */
+  .fiori-ph .rx-ph-back-btn,
+  .fiori-ph a.rx-ph-back-btn,
+  .fiori-ph button.rx-ph-back-btn {
+    width: var(--space-32) !important;
+    height: var(--space-32) !important;
+    min-width: var(--space-32) !important;
+    min-height: var(--space-32) !important;
+    max-width: var(--space-32) !important;
+    max-height: var(--space-32) !important;
+  }
+}
+
+@media (pointer: coarse), (hover: none) {
+  .fiori-ph .rx-ph-back-btn,
+  .fiori-ph a.rx-ph-back-btn,
+  .fiori-ph button.rx-ph-back-btn {
+    width: var(--space-32) !important;
+    height: var(--space-32) !important;
+    min-width: var(--space-32) !important;
+    min-height: var(--space-32) !important;
+    max-width: var(--space-32) !important;
+    max-height: var(--space-32) !important;
+  }
+
+  .fiori-ph .rx-ph-back-btn::after,
+  .fiori-ph a.rx-ph-back-btn::after,
+  .fiori-ph button.rx-ph-back-btn::after {
+    content: '';
+    position: absolute;
+    inset: calc(var(--space-6) * -1);
+    border-radius: var(--radius-md);
+  }
+
+  .rx-ph-back-tooltip {
+    display: none !important;
+  }
+}
+
+/* Phones (index.css uses 639px for the same rule) */
+@media (max-width: 639px) {
+  /* Table boxes size to their rows. A fixed 250px minimum left an empty grey block
+     under short tables (one component, two bulk rows). */
+  .sap-table-scroll-container,
+  .sap-table-container,
+  .sap-admin-table-scroll,
+  .sap-bulk-grid-container,
+  .sap-result-table-scroll {
+    min-height: 0 !important;
+  }
+
+  /* Page header responsive (<640px) */
+  .fiori-ph {
+    padding: 0 !important;
+  }
+
+  .fiori-ph .sap-layout-header-inner {
+    padding-left: var(--space-16) !important;
+    padding-right: var(--space-16) !important;
+  }
+
+  .fiori-ph-breadcrumbs-bar {
+    padding-left: var(--space-16) !important;
+    padding-right: var(--space-16) !important;
+  }
+
+  .fiori-ph .rx-ph-main-group {
+    gap: var(--space-8);
+  }
+
+  .fiori-ph .fiori-ph-title {
+    font-size: var(--font-size-20) !important;
+    padding: 0 !important;
+    line-height: var(--line-height-tight) !important;
+    white-space: normal !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+  }
+
+  .fiori-ph .fiori-ph-subtitle {
+    font-size: var(--font-size-14) !important;
+    line-height: var(--line-height-normal) !important;
+    white-space: normal !important;
+    overflow-wrap: break-word !important;
+    max-width: 100% !important;
+  }
+
+  .rx-discard-dialog .rx-modal-footer.sap-modal-footer {
+    flex-direction: column-reverse !important;
+    align-items: stretch !important;
+    width: 100% !important;
+  }
+
+  .rx-discard-dialog .rx-modal-footer.sap-modal-footer button {
+    width: 100% !important;
+  }
+}
+
+/* Phones */
+@media (max-width: 640px) {
+  /* Card headers with an action (e.g. "Add Component"): title on one row, action below it,
+     instead of the action hanging out of a fixed 48px header. */
+  .rx-card > .rx-form-section-header.rx-form-section-header-tinted {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: var(--space-10) var(--space-12) !important;
+    gap: var(--space-8) !important;
+  }
+
+  .rx-card > .rx-form-section-header.rx-form-section-header-tinted > div {
+    width: 100% !important;
+  }
+
+  .rx-card > .rx-form-section-header.rx-form-section-header-tinted .rx-btn-add-component {
+    width: 100% !important;
+  }
+
+  /* Component tables (Create / Change BOM) scroll sideways on phones; keep their input boxes
+     wide enough to show a full value such as "120.000" or a material number. */
+  .rx-components-table td input[aria-label^="Quantity"],
+  .rx-card table.sap-table td input[aria-label^="Quantity"] {
+    min-width: 6.5rem !important;
+  }
+
+  .rx-components-table td .rx-value-help-container:not(.rx-value-help-compact),
+  .rx-card table.sap-table td .rx-value-help-container:not(.rx-value-help-compact) {
+    min-width: 9.5rem !important;
+  }
+
+  .rx-components-table td .rx-value-help-container.rx-value-help-compact,
+  .rx-card table.sap-table td .rx-value-help-container.rx-value-help-compact {
+    min-width: 0 !important;
+  }
+
+  /* Copy / Delete review tables fit the screen: cells wrap instead of being cut off */
+  .sap-diff-table th,
+  .sap-diff-table td {
+    white-space: normal !important;
+    padding: var(--space-6) var(--space-8) !important;
+  }
+
+  .sap-diff-table td {
+    overflow-wrap: anywhere;
+  }
+
+  .rx-delete-bom-table-wrapper {
+    overflow-x: auto !important;
+  }
+
+  .rx-delete-bom-table-wrapper table.sap-table {
+    min-width: 0 !important;
+    table-layout: auto !important;
+  }
+
+  .rx-delete-bom-table-wrapper table.sap-table th,
+  .rx-delete-bom-table-wrapper table.sap-table td {
+    white-space: normal !important;
+    padding: var(--space-6) var(--space-6) !important;
+  }
+
+  /* Bulk upload preview: 12 columns scroll sideways instead of being squeezed to "1…" */
+  .sap-card-table-scroll > table.preflight-preview-table {
+    width: auto !important;
+    min-width: 60rem !important;
+    table-layout: auto !important;
+  }
+
+  .sap-card-table-scroll > table.preflight-preview-table th,
+  .sap-card-table-scroll > table.preflight-preview-table td {
+    white-space: nowrap;
+  }
+}

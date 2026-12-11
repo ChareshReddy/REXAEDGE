@@ -149,10 +149,10 @@ test.describe('Field Validation Rules & Baseline Screenshot Comparison Suite', (
     await page.goto('/products/bom/create/single', { waitUntil: 'networkidle' });
     await page.waitForSelector('#createBomMaterial', { state: 'visible' });
 
-    // Material: max 19
+    // Material: max 40 (SAP MATNR length)
     const matInput = page.locator('#createBomMaterial');
-    await matInput.fill('12345678901234567890EXTRA');
-    await expect(matInput).toHaveValue('1234567890123456789'); // Exactly 19
+    await matInput.fill('M'.repeat(45));
+    await expect(matInput).toHaveValue('M'.repeat(40)); // Exactly 40
 
     // Plant: max 4
     const plantInput = page.locator('#createBomPlant');
@@ -180,10 +180,10 @@ test.describe('Field Validation Rules & Baseline Screenshot Comparison Suite', (
     await altTextInput.fill(fiftyChars);
     await expect(altTextInput).toHaveValue('A'.repeat(40)); // Exactly 40
 
-    // Component cell in table: cuts at 19
+    // Component cell in table: cuts at 40
     const compCell = page.locator('tbody tr').first().locator('input[placeholder="Component"]');
-    await compCell.fill('COMP12345678901234567890EXTRA');
-    await expect(compCell).toHaveValue('COMP123456789012345'); // 19 chars
+    await compCell.fill('C'.repeat(45));
+    await expect(compCell).toHaveValue('C'.repeat(40)); // 40 chars
   });
 
   // --------------------------------------------------------------------------
@@ -201,7 +201,8 @@ test.describe('Field Validation Rules & Baseline Screenshot Comparison Suite', (
 
     // Error should be visible under Material field
     const matFieldWrapper = page.locator('.rx-field-wrapper').filter({ hasText: 'Material' }).first();
-    await expect(matFieldWrapper.locator('.rx-field-error')).toContainText('Material must be 8 to 19 characters');
+    // Short material numbers are valid in SAP: no length error
+    await expect(matFieldWrapper.locator('.rx-field-error')).not.toContainText(/8 to 19|characters/);
 
     // Fix to valid length 9
     await matInput.fill('A1BH0214C');

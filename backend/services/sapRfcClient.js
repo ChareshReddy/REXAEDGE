@@ -18,6 +18,20 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
+import { validateServerHost } from './serverAllowlistService.js';
+import { supabaseService, getPersistedCredential } from './supabaseClient.js';
+import { decryptPassword } from '../utils/crypto.js';
+import { getSapConnectionPool, RFC_PRIORITY, getAllPoolStats } from './sapConnectionPool.js';
+import { CS02_BATCH_CONFIG, buildCs02BdcData, validateChangeItems, formatSapQuantity, classifyChangeItems, checkChangeBomGuards } from '../config/cs02BatchConfig.js';
+import { bomLockService, normalizeBomLockKey, BOM_LOCKED_APP_MESSAGE, BOM_LOCKED_SAP_MESSAGE } from './bomLockService.js';
+import {
+  sortBomComponents,
+  sortMultiLevelBomComponents,
+  sortVariantRows,
+  assignSequentialBomItemNumbers,
+  computeNextBomItemNumber,
+  parseBomItemNumber
+} from '../../shared/bomItemUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,10 +59,6 @@ export function getActiveMockBoms() {
   return activeMockBoms;
 }
 
-import { supabaseService, getPersistedCredential } from './supabaseClient.js';
-import { decryptPassword } from '../utils/crypto.js';
-import { getSapConnectionPool, RFC_PRIORITY, getAllPoolStats } from './sapConnectionPool.js';
-
 /**
  * Sets the active RFC server for the current context/request.
  * @deprecated Explicit per-request server context must be passed through the call chain.
@@ -75,26 +85,35 @@ export function getActiveRfcServer() {
  * @returns {object} The resolved server
  */
 export function assertResolvedServer(serverOrParams, functionName, client = null) {
-  if (process.env.USE_MOCK_SAP === 'true') {
-    return serverOrParams?.server || serverOrParams || { id: 'MOCK_SERVER', name: 'Mock SAP' };
-  }
-
-  const providedClient = client || (serverOrParams && typeof serverOrParams === 'object' ? serverOrParams.client : null);
-  if (providedClient && typeof providedClient.call === 'function') {
-    return serverOrParams?.server || serverOrParams || {};
-  }
-
-  let server = serverOrParams;
+  let server = null;
   if (serverOrParams && typeof serverOrParams === 'object') {
     if (serverOrParams.server) {
       server = serverOrParams.server;
+    } else if (
+      serverOrParams.id ||
+      serverOrParams.serverId ||
+      serverOrParams.ashost ||
+      serverOrParams.host ||
+      serverOrParams.name ||
+      serverOrParams.system_id ||
+      serverOrParams.sap_username ||
+      serverOrParams.is_mock
+    ) {
+      server = serverOrParams;
+    }
+  }
+
+  if (!server) {
+    const effClient = client || (serverOrParams && typeof serverOrParams === 'object' ? serverOrParams.client : null);
+    if (effClient && typeof effClient === 'object' && effClient.server) {
+      server = effClient.server;
     }
   }
 
   const isResolved =
     Boolean(server) &&
     typeof server === 'object' &&
-    Boolean(server.id || server.serverId || server.ashost || server.host || server.name || server.system_id || server.sap_username);
+    Boolean(server.id || server.serverId || server.ashost || server.host || server.name || server.system_id || server.sap_username || server.is_mock);
 
   if (!isResolved) {
     const errorMsg = `[sapRfcClient.${functionName}] Called without a resolved SAP server context. Explicit per-request server is required.`;
@@ -148,28 +167,65 @@ export function getRfcConnectionParams(customOverrides = {}) {
     throw new Error('No SAP credentials configured for this server');
   }
 
-  const router = server.router || server.saprouter || process.env.SAP_RFC_ROUTER || '/H/103.206.249.51/H/';
-  const ashost = server.ashost || process.env.SAP_RFC_ASHOST || '192.168.12.241';
-  const sysnr = server.sysnr !== undefined ? String(server.sysnr).padStart(2, '0') : (process.env.SAP_RFC_SYSNR || '09');
-  const client = server.client !== undefined ? String(server.client) : (process.env.SAP_RFC_CLIENT || '500');
-  const gwserv = server.gwserv || process.env.SAP_RFC_GWSERV || '3309';
-  const lang = server.lang || process.env.SAP_RFC_LANG || 'EN';
+  const rawHost = server.ashost || server.host || process.env.SAP_RFC_ASHOST;
+  const ashost = rawHost ? String(rawHost).trim() : '';
+  if (!ashost) {
+    throw new Error('Server host (ashost) is required');
+  }
+
+  const rawSysnr = server.sysnr !== undefined && server.sysnr !== null ? String(server.sysnr).trim() : (process.env.SAP_RFC_SYSNR || '00');
+  const sysnr = rawSysnr ? rawSysnr.padStart(2, '0') : '00';
+
+  const rawClient = server.client !== undefined && server.client !== null ? String(server.client).trim() : (process.env.SAP_RFC_CLIENT || '100');
+  const client = rawClient ? rawClient : '100';
 
   const params = {
     ashost,
     sysnr,
     client,
-    user,
+    user: String(user).trim(),
     passwd,
-    lang,
     cpic_streaming: 'enabled'
   };
 
-  if (router && String(router).trim()) {
-    params.saprouter = String(router).trim();
+  // Optional fields: NEVER send empty strings!
+  const rawLang = server.lang !== undefined && server.lang !== null
+    ? String(server.lang).trim().toUpperCase()
+    : (process.env.SAP_RFC_LANG ? String(process.env.SAP_RFC_LANG).trim().toUpperCase() : '');
+  if (rawLang) {
+    params.lang = rawLang;
   }
-  if (gwserv && String(gwserv).trim()) {
-    params.gwserv = String(gwserv).trim();
+
+  const rawGwserv = server.gwserv !== undefined && server.gwserv !== null
+    ? String(server.gwserv).trim()
+    : (process.env.SAP_RFC_GWSERV ? String(process.env.SAP_RFC_GWSERV).trim() : '');
+  if (rawGwserv) {
+    params.gwserv = rawGwserv;
+  }
+
+  const rawGroup = server.group !== undefined && server.group !== null ? String(server.group).trim() : '';
+  if (rawGroup) {
+    params.group = rawGroup;
+  }
+
+  // Router handling: only set when router string is non-empty after trim.
+  // Never default to a hardcoded router IP or env var! A server uses only its own router field; empty means direct connection.
+  const rawRouter = server.router !== undefined && server.router !== null
+    ? server.router
+    : (server.saprouter !== undefined && server.saprouter !== null ? server.saprouter : null);
+  const cleanRouter = rawRouter ? String(rawRouter).trim() : '';
+
+  if (cleanRouter) {
+    if (!cleanRouter.startsWith('/H/') && !cleanRouter.startsWith('/h/')) {
+      const err = new Error('SAP router string must start with /H/ (e.g. /H/router-host/H/)');
+      err.code = 'INVALID_ROUTER_FORMAT';
+      throw err;
+    }
+    let normalizedRouter = cleanRouter;
+    if (!normalizedRouter.endsWith('/H/') && !normalizedRouter.endsWith('/h/')) {
+      normalizedRouter = normalizedRouter.endsWith('/') ? `${normalizedRouter}H/` : `${normalizedRouter}/H/`;
+    }
+    params.saprouter = normalizedRouter;
   }
 
   return params;
@@ -198,19 +254,78 @@ export const DEFAULT_RFC_CLIENT_OPTIONS = Object.freeze({
  */
 export async function openRfcClient(customOverrides = {}, ClientClass = Client) {
   assertResolvedServer(customOverrides, 'openRfcClient');
-  const params = getRfcConnectionParams(customOverrides);
+
+  let activeConfig = customOverrides?.server
+    ? { ...customOverrides.server, ...customOverrides }
+    : { ...customOverrides };
+
+  // Allowlist & Host Validation (connect strictly by validated IP; reject SNC or blocked host)
+  const allowlist = await supabaseService.getAllowlist();
+  if (process.env.USE_MOCK_SAP !== 'true' || (allowlist && allowlist.length > 0)) {
+    const expectedIp = activeConfig.validated_ip || activeConfig.validatedIp || activeConfig.expectedIp;
+    const validation = await validateServerHost(activeConfig, allowlist || [], { expectedIp });
+    if (!validation.permitted) {
+      const err = new Error(validation.message);
+      err.code = validation.code;
+      throw err;
+    }
+    if (validation.validatedIp) {
+      activeConfig.ashost = validation.validatedIp; // Connect strictly by validated IP
+    }
+  }
+
+  const params = getRfcConnectionParams(activeConfig);
   const client = new ClientClass(params, DEFAULT_RFC_CLIENT_OPTIONS);
-  await client.open();
-  return client;
+
+  const connectTimeoutMs = Number(activeConfig.connect_timeout_ms) || 10000;
+  let openTimer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    openTimer = setTimeout(() => {
+      const err = new Error(`RFC connection open timed out after ${connectTimeoutMs}ms`);
+      err.code = 'CONNECT_TIMEOUT';
+      reject(err);
+    }, connectTimeoutMs);
+  });
+
+  try {
+    await Promise.race([client.open(), timeoutPromise]);
+    if (openTimer) clearTimeout(openTimer);
+    return client;
+  } catch (err) {
+    if (openTimer) clearTimeout(openTimer);
+    if (typeof client.close === 'function') {
+      try {
+        const closePromise = Promise.resolve(client.close()).catch(() => {});
+        const closeTimeout = new Promise((resolve) => setTimeout(resolve, 1000));
+        await Promise.race([closePromise, closeTimeout]);
+      } catch (_) {}
+    }
+    throw err;
+  }
 }
 
 /**
  * Splits an SQL WHERE clause into <= 70 character chunks for SAP RFC_READ_TABLE OPTIONS table.
  */
+/**
+ * SAP's dynamic WHERE (RFC_READ_TABLE) needs blanks around brackets: "(STLNR = '1')" fails with
+ * "SAIS DB_Error", "( STLNR = '1' )" works. Adds the blanks outside quoted values only.
+ */
+export function spaceRfcWhereBrackets(sqlString) {
+  let out = '';
+  let inQuote = false;
+  for (const ch of String(sqlString || '')) {
+    if (ch === "'") inQuote = !inQuote; // '' inside a value toggles twice, so it stays inside
+    if (!inQuote && (ch === '(' || ch === ')')) out += ` ${ch} `;
+    else out += ch;
+  }
+  return out;
+}
+
 export function formatRfcTableOptions(sqlString) {
   if (!sqlString || !sqlString.trim()) return [];
   const lines = [];
-  const tokens = sqlString.trim().split(/\s+/);
+  const tokens = spaceRfcWhereBrackets(sqlString).trim().split(/\s+/);
   let currentLine = '';
 
   for (const token of tokens) {
@@ -257,7 +372,36 @@ export function createBasisPrerequisiteError(operation) {
  * Stub: throws Basis prerequisite error until NetWeaver SDK is installed.
  */
 export async function rfcRetryJob(jobId, credentials = null) {
-  assertResolvedServer(credentials, 'rfcRetryJob');
+  let server = credentials;
+  if (!server && jobId) {
+    try {
+      const { bomJobManager } = await import('./bomJobManager.js');
+      const job = bomJobManager?.jobs?.get ? bomJobManager.jobs.get(jobId) : null;
+      const targetServerId = job?.server_id || job?.serverId;
+      if (targetServerId) {
+        const loadedServer = await supabaseService.getServerById(String(targetServerId));
+        if (loadedServer) {
+          const jobUserId = job.user_id || job.userId;
+          if (jobUserId && loadedServer.owner_id && loadedServer.owner_id !== jobUserId) {
+            const err = new Error('Access denied: You do not own this SAP server.');
+            err.code = 'SERVER_ACCESS_DENIED';
+            throw err;
+          }
+          if (loadedServer.is_disabled) {
+            const err = new Error('This SAP server is disabled.');
+            err.code = 'SERVER_DISABLED';
+            throw err;
+          }
+          server = loadedServer;
+        }
+      }
+    } catch (e) {
+      if (e.code === 'SERVER_ACCESS_DENIED' || e.code === 'SERVER_DISABLED') {
+        throw e;
+      }
+    }
+  }
+  assertResolvedServer(server, 'rfcRetryJob');
   throw createBasisPrerequisiteError(`Job retry for ${jobId}`);
 }
 
@@ -308,17 +452,36 @@ export async function executeRfcFunction(functionName, parameters = {}, customCr
   }, { signal: customCredentials.signal, req: customCredentials.req });
 }
 
+let testPingOverride = null;
+export function setTestPingOverride(fn) {
+  testPingOverride = fn;
+}
+
 /**
  * Pings SAP RFC Gateway to test connectivity.
  * @returns {Promise<{ success: boolean, message: string, latencyMs?: number }>}
  */
 export async function pingRfcServer(customCredentials = {}) {
+  if (testPingOverride) {
+    return testPingOverride(customCredentials);
+  }
   assertResolvedServer(customCredentials, 'pingRfcServer');
   const startTime = Date.now();
+  let probeTimer = null;
+  const probeTimeoutMs = 5000; // 5s health probe hard timeout
+  const timeoutPromise = new Promise((_, reject) => {
+    probeTimer = setTimeout(() => {
+      const err = new Error(`RFC ping probe timed out after ${probeTimeoutMs}ms`);
+      err.code = 'PROBE_TIMEOUT';
+      reject(err);
+    }, probeTimeoutMs);
+  });
+
   try {
     const params = getRfcConnectionParams(customCredentials);
 
     if (process.env.USE_MOCK_SAP === 'true') {
+      if (probeTimer) clearTimeout(probeTimer);
       return { success: true, message: 'Mock RFC Ping Successful', latencyMs: 2 };
     }
 
@@ -326,12 +489,17 @@ export async function pingRfcServer(customCredentials = {}) {
     const pool = getSapConnectionPool(server);
     const userId = customCredentials.userId || customCredentials.user?.id || 'admin';
 
-    return await pool.run(RFC_PRIORITY.READ, userId, async (client) => {
+    const runPromise = pool.run(RFC_PRIORITY.READ, userId, async (client) => {
       await client.call('RFC_PING', {});
       const latencyMs = Date.now() - startTime;
       return { success: true, message: 'SAP RFC Ping Successful', latencyMs };
     }, { signal: customCredentials.signal, req: customCredentials.req });
+
+    const result = await Promise.race([runPromise, timeoutPromise]);
+    if (probeTimer) clearTimeout(probeTimer);
+    return result;
   } catch (err) {
+    if (probeTimer) clearTimeout(probeTimer);
     return {
       success: false,
       message: `RFC Ping Failed: ${err.message}`,
@@ -392,7 +560,7 @@ export async function rfcReadBom(params = {}) {
 
   const cleanMat = String(material).trim().toUpperCase();
   const sapMat = toSapMatnr(cleanMat);
-  const cleanPlt = String(plant).trim();
+  const cleanPlt = String(plant).trim().toUpperCase();
   const cleanUsg = String(bomUsage || '1').trim();
   const cleanAlt = alternativeBom !== undefined && alternativeBom !== null ? String(alternativeBom).trim() : '';
 
@@ -467,6 +635,20 @@ export async function rfcReadBom(params = {}) {
     const resolvedAlt = found.alternativeBom ? String(found.alternativeBom).padStart(2, '0') : (cleanAlt ? cleanAlt.padStart(2, '0') : '01');
     const hasNoActiveComponents = comps.length === 0;
 
+    const sortedMockComps = sortBomComponents(
+      comps.map((c, idx) => ({
+        item: c.item || c.itemNo || String((idx + 1) * 10).padStart(4, '0'),
+        itemNode: c.itemNode || c.stlkn || String(idx + 1).padStart(8, '0'),
+        component: c.component || c.material || '',
+        description: c.description || c.itemText || '',
+        itemText: c.itemText || c.description || '',
+        quantity: c.quantity !== undefined ? c.quantity : 1,
+        unit: c.unit || 'EA',
+        itemCategory: c.itemCategory || 'L',
+        storageLocation: c.storageLocation || c.issStLoc || ''
+      }))
+    );
+
     return {
       success: true,
       bomExists: true,
@@ -477,18 +659,16 @@ export async function rfcReadBom(params = {}) {
       alternativeBom: resolvedAlt,
       allAlternatives: availableAlternatives,
       availableAlternatives,
-      componentCount: comps.length,
-      components: comps.map((c, idx) => ({
-        item: c.item || String((idx + 1) * 10).padStart(4, '0'),
-        component: c.component || c.material || '',
-        description: c.description || '',
-        quantity: c.quantity || 1,
-        unit: c.unit || 'EA',
-        itemCategory: c.itemCategory || 'L'
-      })),
+      componentCount: sortedMockComps.length,
+      components: sortedMockComps,
       header: {
-        description: found.description || '',
-        validFrom: found.validFrom || ''
+        description: found.description || found.altText || found.headerText || '',
+        validFrom: found.validFrom || '',
+        baseQty: String(found.baseQty || '100'),
+        baseUnit: found.baseUnit || 'EA',
+        bomStatus: String(found.bomStatus || '01'),
+        headerText: found.altText || found.description || found.headerText || '',
+        changeNo: found.changeNo || ''
       },
       message: hasNoActiveComponents ? 'BOM has no active components.' : `BOM retrieved successfully (${comps.length} components)`
     };
@@ -554,8 +734,28 @@ export async function rfcReadBom(params = {}) {
       };
     }
 
-    // Filter by usage if rows exist with matching usage, otherwise keep all
+    // Use only BOMs of the requested usage. Falling back to another usage silently read (and copied)
+    // the wrong BOM, so that now happens only when the caller gave no usage at all.
     const matchingUsageRows = allMastRows.filter((r) => r.stlan === cleanUsg);
+    const usageGiven = params.bomUsage !== undefined && params.bomUsage !== null && String(params.bomUsage).trim() !== '';
+    if (matchingUsageRows.length === 0 && usageGiven) {
+      const usagesInSap = [...new Set(allMastRows.map((r) => r.stlan).filter(Boolean))].sort();
+      return {
+        success: true,
+        bomExists: false,
+        errorCode: 'BOM_NOT_FOUND',
+        message: `No BOM with usage ${cleanUsg} exists for material ${cleanMat} in plant ${cleanPlt}. This material has BOMs with usage ${usagesInSap.join(', ')}.`,
+        material: cleanMat,
+        plant: cleanPlt,
+        bomUsage: cleanUsg,
+        alternativeBom: cleanAlt,
+        availableUsages: usagesInSap,
+        allAlternatives: [],
+        availableAlternatives: [],
+        componentCount: 0,
+        components: []
+      };
+    }
     const mastRows = matchingUsageRows.length > 0 ? matchingUsageRows : allMastRows;
     const availableAlternatives = [...new Set(mastRows.map((r) => r.stlal))];
     availableAlternatives.sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
@@ -680,18 +880,28 @@ export async function rfcReadBom(params = {}) {
           continue;
         }
 
+        const parsedMenge = rowObj.MENGE !== undefined && rowObj.MENGE !== null && String(rowObj.MENGE).trim() !== ''
+          ? parseFloat(rowObj.MENGE)
+          : null;
+        const validMenge = parsedMenge !== null && !isNaN(parsedMenge) ? parsedMenge : null;
+        const validUnit = rowObj.MEINS && String(rowObj.MEINS).trim() !== '' ? String(rowObj.MEINS).trim().toUpperCase() : null;
+        const validPosnr = rowObj.POSNR && String(rowObj.POSNR).trim() !== '' ? String(rowObj.POSNR).trim() : null;
+
         normalizedComps.push({
-          item: rowObj.POSNR || String((normalizedComps.length + 1) * 10).padStart(4, '0'),
-          itemCategory: rowObj.POSTP || 'L',
+          item: validPosnr,
+          itemNode: rowObj.STLKN || null,
+          itemCategory: rowObj.POSTP || null,
           component: rowObj.IDNRK || '',
-          quantity: parseFloat(rowObj.MENGE) || 1,
-          unit: rowObj.MEINS || 'EA',
-          description: rowObj.POTX1 || ''
+          quantity: validMenge,
+          unit: validUnit,
+          description: rowObj.POTX1 || '',
+          itemText: rowObj.POTX1 || ''
         });
       }
     }
 
-    const hasNoActiveComponents = normalizedComps.length === 0;
+    const sortedComps = sortBomComponents(normalizedComps);
+    const hasNoActiveComponents = sortedComps.length === 0;
 
     return {
       success: true,
@@ -706,8 +916,8 @@ export async function rfcReadBom(params = {}) {
       baseUnit: baseUnit || 'PAA',
       allAlternatives: availableAlternatives,
       availableAlternatives,
-      componentCount: normalizedComps.length,
-      components: normalizedComps,
+      componentCount: sortedComps.length,
+      components: sortedComps,
       header: {
         bomNumber: stlnr,
         alternative: stlal,
@@ -752,7 +962,7 @@ export async function rfcValidateSourceBom(params = {}) {
   const { material, plant, bomUsage = '1', alternativeBom = '' } = params;
 
   const cleanMat = String(material || '').trim().toUpperCase();
-  const cleanPlant = String(plant || '').trim();
+  const cleanPlant = String(plant || '').trim().toUpperCase();
 
   if (!cleanMat) {
     return {
@@ -881,13 +1091,23 @@ export async function rfcCreateBom(params = {}) {
   }
 
   const cleanMat = String(material).trim().toUpperCase();
-  const cleanPlt = String(plant).trim();
+  const cleanPlt = String(plant).trim().toUpperCase();
   const cleanUsg = String(bomUsage || '1').trim();
   const cleanAlt = String(alternativeBom || '1').trim();
 
-  // Normalize components for SAP T_STPO
-  const normalizedComponents = (Array.isArray(components) ? components : []).map((c, idx) => ({
-    ITEM_NO: c.ITEM_NO || c.itemNo || c.item || String((idx + 1) * 10).padStart(4, '0'),
+  // Normalize components for SAP T_STPO and assign/validate item numbers (max 9999)
+  const rawCompList = Array.isArray(components) ? components : [];
+  const itemAssign = assignSequentialBomItemNumbers({ newItems: rawCompList });
+  if (!itemAssign.ok) {
+    return {
+      success: false,
+      verified: false,
+      code: itemAssign.overflow ? 'ITEM_NUMBER_OVERFLOW' : 'VALIDATION_ERROR',
+      message: itemAssign.error
+    };
+  }
+  const normalizedComponents = rawCompList.map((c, idx) => ({
+    ITEM_NO: itemAssign.items[idx],
     ITEM_CATEG: c.ITEM_CATEG || c.itemCategory || 'L',
     COMPONENT: toSapMatnr(c.COMPONENT || c.component || c.material || c.id || ''),
     COMP_QTY: String(c.COMP_QTY || c.quantity || c.qty || '1'),
@@ -899,7 +1119,7 @@ export async function rfcCreateBom(params = {}) {
     CHANGE_NO: c.CHANGE_NO || c.changeNo || ''
   }));
 
-  if (params.server && process.env.USE_MOCK_SAP !== 'true') {
+  if (params.server && !params.client && process.env.USE_MOCK_SAP !== 'true') {
     getRfcConnectionParams(params.server);
   }
 
@@ -963,6 +1183,15 @@ export async function rfcCreateBom(params = {}) {
         String(b.alternativeBom || '1').padStart(2, '0') === cleanAltPadded
     );
 
+    if (params.rejectIfExists && target) {
+      return {
+        success: false,
+        verified: false,
+        code: 'BOM_ALREADY_EXISTS',
+        message: `BOM alternative ${cleanAltPadded} already exists for ${cleanMat} in plant ${cleanPlt}.`
+      };
+    }
+
     if (!target) {
       target = {
         material: cleanMat,
@@ -975,9 +1204,10 @@ export async function rfcCreateBom(params = {}) {
         bomStatus: bomStatus || '01',
         altText: altText || '',
         changeNo: changeNo || '',
-        components: normalizedComponents.map((c) => ({
+        components: normalizedComponents.map((c, idx) => ({
           item: c.ITEM_NO,
           itemNo: c.ITEM_NO,
+          itemNode: String(idx + 1).padStart(8, '0'),
           itemCategory: c.ITEM_CATEG,
           component: c.COMPONENT,
           quantity: parseFloat(c.COMP_QTY) || 1,
@@ -1005,6 +1235,9 @@ export async function rfcCreateBom(params = {}) {
         changeNo: c.CHANGE_NO
       }));
     }
+
+    clearBomAlternativesCache({ serverId: params.server?.id || params.serverId, material: cleanMat, plant: cleanPlt, bomUsage: cleanUsg });
+    clearHierarchyCache();
 
     return {
       success: true,
@@ -1194,6 +1427,9 @@ export async function rfcCreateBom(params = {}) {
       }
     } catch {}
 
+    clearBomAlternativesCache({ serverId: params.server?.id || params.serverId, material: cleanMat, plant: cleanPlt, bomUsage: cleanUsg });
+    clearHierarchyCache();
+
     return {
       success: true,
       verified: true,
@@ -1228,6 +1464,1186 @@ export async function rfcCreateBom(params = {}) {
         await client.close();
       } catch {}
     }
+  }
+}
+
+/**
+ * Returns the configured SAP RFC function module name for modifying a BOM.
+ * Defaults to 'CS02' (standard transaction batch input via RFC_CALL_TRANSACTION_USING),
+ * or can be overridden via SAP_BOM_CHANGE_FUNCTION to a custom remote-enabled Z wrapper
+ * (e.g. 'Z_RFC_BOM_MAINTAIN').
+ *
+ * @returns {string}
+ */
+export function getBomChangeFunctionName() {
+  const custom = process.env.SAP_BOM_CHANGE_FUNCTION;
+  if (custom && typeof custom === 'string' && custom.trim()) {
+    return custom.trim();
+  }
+  return 'CS02';
+}
+
+/**
+ * Reads SAP user decimal notation (DCPFM) and date format (DATFM) read-only,
+ * cached once per client connection. Never sends thousands separators.
+ *
+ * @param {object} client - RFC Client instance
+ * @param {string} [username=''] - SAP Username
+ * @returns {Promise<{ dcpfm: string, datfm: string }>}
+ */
+export async function getSapUserDefaults(client, username = '') {
+  if (!client) return { dcpfm: 'X', datfm: '1' };
+  if (client._userDefaults) return client._userDefaults;
+
+  const defaults = { dcpfm: 'X', datfm: '1' };
+  const cleanUser = String(username || '').trim().toUpperCase();
+
+  try {
+    if (cleanUser && cleanUser !== 'CURRENT' && typeof client.call === 'function') {
+      const bapiRes = await client.call('BAPI_USER_GET_DETAIL', { USERNAME: cleanUser });
+      if (bapiRes?.DEFAULTS) {
+        if (bapiRes.DEFAULTS.DCPFM !== undefined) defaults.dcpfm = bapiRes.DEFAULTS.DCPFM;
+        if (bapiRes.DEFAULTS.DATFM !== undefined) defaults.datfm = bapiRes.DEFAULTS.DATFM;
+        client._userDefaults = defaults;
+        return defaults;
+      }
+    }
+  } catch (_) {}
+
+  try {
+    // Only read USR01 for a concrete SAP user. An unfiltered read (ROWCOUNT 1)
+    // would return an arbitrary user's decimal notation and could make SAP
+    // misread quantities. Quotes are doubled so the name cannot break out of
+    // the RFC_READ_TABLE WHERE literal.
+    if (typeof client.call === 'function' && cleanUser && cleanUser !== 'CURRENT') {
+      const opt = [{ TEXT: `BNAME = '${cleanUser.replace(/'/g, "''")}'` }];
+      const usrRes = await client.call('RFC_READ_TABLE', {
+        QUERY_TABLE: 'USR01',
+        DELIMITER: '|',
+        OPTIONS: opt,
+        FIELDS: [{ FIELDNAME: 'DCPFM' }, { FIELDNAME: 'DATFM' }],
+        ROWCOUNT: 1
+      });
+      if (usrRes?.DATA && usrRes.DATA.length > 0) {
+        const parts = usrRes.DATA[0].WA.split('|');
+        if (parts[0] !== undefined) defaults.dcpfm = parts[0].trim();
+        if (parts[1] !== undefined) defaults.datfm = parts[1].trim();
+      }
+    }
+  } catch (_) {}
+
+  client._userDefaults = defaults;
+  return defaults;
+}
+
+export const KNOWN_SAP_MESSAGES = {
+  '29:160': 'BOM & & & is locked by &',
+  '29:161': 'BOM & is locked by &',
+  '29:162': 'Material & is locked by &',
+  '29:164': 'Change number & is locked by &',
+  '29:047': 'BOM & & & is locked for changes with change number &',
+  '29:041': 'BOM number & & & was not processed with change number &',
+  '29:024': 'BOM changed',
+  '29:001': 'BOM not found for this material/plant/usage',
+  '29:018': 'BOM is allocated to other plants',
+  '29:115': 'Quantity must be negative for item category &',
+  '29:855': 'Item & & & does not exist in alternative &',
+  '29:999': 'Component & rejected',
+  '00:344': 'SAP showed screen &2 while the data was for screen &4',
+  '00:347': 'Field & is not an input field',
+  '00:349': 'Field & does not exist in dynpro',
+  '00:055': 'Fill in all required entry fields',
+  '00:300': 'Session & is being processed by user & in mode & on server &',
+  '00:322': 'Session & is being processed by user &',
+  'CSAP:028': 'BOM & & & is currently locked by user &',
+  'CS:026': 'Process control key &1 is not intended for order category &2',
+  'MC:020': 'Matchcode object & is locked by user &'
+};
+
+export function fillMessageVariables(template, vars = []) {
+  if (!template) return '';
+  let text = template;
+  if (/&[1-4]/.test(text)) {
+    text = text
+      .replace(/&1/g, vars[0] || '')
+      .replace(/&2/g, vars[1] || '')
+      .replace(/&3/g, vars[2] || '')
+      .replace(/&4/g, vars[3] || '');
+  }
+  let varIdx = 0;
+  text = text.replace(/&/g, () => {
+    return vars[varIdx++] || '';
+  });
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function extractLockUser(msg, resolvedText = '') {
+  if (!msg) return '';
+  const msgId = String(msg.MSGID || msg.ID || '').trim();
+  const msgNr = String(msg.MSGNR || msg.NR || '').trim();
+  const v1 = String(msg.MSGV1 || msg.V1 || '').trim();
+  const v2 = String(msg.MSGV2 || msg.V2 || '').trim();
+  const v4 = String(msg.MSGV4 || msg.V4 || '').trim();
+
+  if (msgId === '29' && msgNr === '160') return v4;
+  if (msgId === '29' && ['161', '162', '164'].includes(msgNr)) return v2;
+  if (msgId === 'CSAP' && msgNr === '028') return v4 || v2;
+
+  const textToScan = `${resolvedText} ${msg.MSGTXT || ''}`;
+  const match = textToScan.match(/(?:locked by|processed by(?: user)?)\s+([A-Za-z0-9_-]+)/i);
+  if (match) return match[1];
+
+  return v4 || v2 || '';
+}
+
+export function isSapLockMessage(msg, resolvedText = '') {
+  if (!msg) return false;
+  const msgId = String(msg.MSGID || msg.ID || '').trim();
+  const msgNr = String(msg.MSGNR || msg.NR || '').trim();
+  if (msgId === '29' && ['160', '161', '162', '164', '047'].includes(msgNr)) return true;
+  if (msgId === 'CSAP' && msgNr === '028') return true;
+  const textToScan = `${resolvedText} ${msg.MSGTXT || ''}`;
+  return /locked by|is locked|currently locked|being processed by/i.test(textToScan);
+}
+
+export async function resolveSapMessageText(client, msg) {
+  if (!msg) return '';
+  const msgId = String(msg.MSGID || msg.ID || '').trim();
+  const msgNr = String(msg.MSGNR || msg.NR || '').trim();
+  const v1 = String(msg.MSGV1 || msg.V1 || '').trim();
+  const v2 = String(msg.MSGV2 || msg.V2 || '').trim();
+  const v3 = String(msg.MSGV3 || msg.V3 || '').trim();
+  const v4 = String(msg.MSGV4 || msg.V4 || '').trim();
+  const vars = [v1, v2, v3, v4];
+
+  const rawVarsJoined = vars.filter(Boolean).join(' ');
+
+  // Batch-input mismatch (00 344): MSGV2 = screen SAP showed, MSGV4 = screen data was for
+  if (msgId === '00' && msgNr === '344') {
+    const screenX = v2 || msg.DYNUMB || '';
+    const screenY = v4 || '';
+    if (screenX && screenY) {
+      return `SAP showed screen ${screenX} while the data was for screen ${screenY}`;
+    }
+    if (screenX) {
+      return `SAP showed screen ${screenX} while batch data was missing`;
+    }
+  }
+
+  if (msg.MSGTXT && msg.MSGTXT.trim() && msg.MSGTXT.trim() !== rawVarsJoined && !msg.MSGTXT.includes('DYNAME=')) {
+    if (msg.MSGTXT.includes('&')) {
+      return fillMessageVariables(msg.MSGTXT, vars);
+    }
+    return msg.MSGTXT.trim();
+  }
+
+  // 1. Live RFC: Try BAPI_MESSAGE_GETDETAIL
+  if (client && typeof client.call === 'function' && msgId && msgNr) {
+    try {
+      const bapiRes = await client.call('BAPI_MESSAGE_GETDETAIL', {
+        ID: msgId,
+        NUMBER: msgNr,
+        LANGUAGE: 'E',
+        MESSAGE_V1: v1,
+        MESSAGE_V2: v2,
+        MESSAGE_V3: v3,
+        MESSAGE_V4: v4
+      });
+      if (bapiRes && bapiRes.MESSAGE && typeof bapiRes.MESSAGE === 'string' && bapiRes.MESSAGE.trim()) {
+        return bapiRes.MESSAGE.trim();
+      }
+    } catch (_) {
+      // 2. Fallback: RFC_READ_TABLE on T100
+      try {
+        const safeId = msgId.replace(/'/g, "''");
+        const safeNr = msgNr.replace(/'/g, "''");
+        const opts = formatRfcTableOptions(`SPRSL = 'E' AND ARBGB = '${safeId}' AND MSGNR = '${safeNr}'`);
+        const t100Res = await client.call('RFC_READ_TABLE', {
+          QUERY_TABLE: 'T100',
+          DELIMITER: '|',
+          OPTIONS: opts,
+          FIELDS: [{ FIELDNAME: 'TEXT' }],
+          DATA: []
+        });
+        if (t100Res?.DATA?.length > 0) {
+          const rawTemplate = t100Res.DATA[0].WA?.trim() || '';
+          if (rawTemplate) {
+            return fillMessageVariables(rawTemplate, vars);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 3. Known dictionary template lookup
+  const key = `${msgId}:${msgNr}`;
+  if (KNOWN_SAP_MESSAGES[key]) {
+    return fillMessageVariables(KNOWN_SAP_MESSAGES[key], vars);
+  }
+
+  // 4. Fallback if no template found
+  if (msg.MSGTXT && msg.MSGTXT.trim()) return msg.MSGTXT.trim();
+  return rawVarsJoined || 'Transaction rejected';
+}
+
+/**
+ * Selects the failure message for a failed CS02 batch input run.
+ *
+ * Rules:
+ * - When SUBRC is not 0 (or no success message), choose failure text from:
+ *   1. Error and abort messages (types E and A)
+ *   2. Batch-input mismatch messages (message 00 344 / 00 349 pair, e.g. dynpro or field mismatch)
+ * - NEVER choose from type S, I, or W messages (e.g. BAdI status/warning messages like FSH_PP_MD 111).
+ * - For screen mismatch (00 344), show readable form: "SAP showed screen X while the data was for screen Y".
+ *
+ * @param {Array<object>} bdcMessages
+ * @param {number} bdcSubrc
+ * @param {object} [lastScreen]
+ * @returns {{ primaryErr: object|null, message: string }}
+ */
+export function selectBdcFailureMessage(bdcMessages = [], bdcSubrc = 0, lastScreen = null) {
+  const isMismatch = (m) => String(m.MSGID || '').trim() === '00' && ['344', '347', '349'].includes(String(m.MSGNR || '').trim());
+  const isErrorType = (m) => m.MSGTYP === 'E' || m.MSGTYP === 'A';
+
+  // Find candidate: true E/A error first, then batch-input mismatch (00 344 / 00 349)
+  const candidate = bdcMessages.find(isErrorType) || bdcMessages.find(isMismatch) || null;
+
+  if (candidate) {
+    const id = String(candidate.MSGID || '').trim();
+    const nr = String(candidate.MSGNR || '').trim();
+    if (id === '00' && nr === '344') {
+      const screenX = candidate.MSGV2 || candidate.DYNUMB || 'unknown';
+      const screenY = candidate.MSGV4 || lastScreen?.DYNPRO || 'unknown';
+      return {
+        primaryErr: candidate,
+        message: `SAP showed screen ${screenX} while the data was for screen ${screenY}`
+      };
+    }
+    return {
+      primaryErr: candidate,
+      message: candidate.MSGTXT || candidate.MSGV1 || (bdcSubrc === 1001 ? 'SAP could not process the change screens' : 'Transaction rejected')
+    };
+  }
+
+  // Never pick type S, I, or W messages (e.g. BAdI status or warning messages)
+  return {
+    primaryErr: null,
+    message: bdcSubrc === 1001 ? 'SAP could not process the change screens' : `Transaction rejected by SAP (SUBRC ${bdcSubrc})`
+  };
+}
+
+/**
+ * Changes an existing Material BOM via CSAP_MAT_BOM_MAINTAIN (or configured SAP_BOM_CHANGE_FUNCTION).
+ * Replaces CS02 GUI scripting automation.
+ *
+ * @param {object} params
+ * @param {string} params.material
+ * @param {string} params.plant
+ * @param {string} [params.bomUsage='1']
+ * @param {string} [params.alternativeBom='1']
+ * @param {string} [params.changeNo='']
+ * @param {string} [params.validFrom='']
+ * @param {object} [params.header={}]
+ * @param {Array<object>} [params.items=[]]
+ * @returns {Promise<object>}
+ */
+export async function rfcChangeBom(params = {}) {
+  assertResolvedServer(params, 'rfcChangeBom', params.client);
+  const {
+    material,
+    plant,
+    bomUsage = '1',
+    alternativeBom = '1',
+    changeNo = '',
+    validFrom = '',
+    header = {},
+    items = []
+  } = params;
+
+  if (!material || !String(material).trim()) {
+    throw new Error('Material number is required for RFC BOM change.');
+  }
+  if (!plant || !String(plant).trim()) {
+    throw new Error('Plant code is required for RFC BOM change.');
+  }
+
+  const cleanMat = String(material).trim().toUpperCase();
+  const cleanPlt = String(plant).trim().toUpperCase();
+  const cleanUsg = String(bomUsage || '1').trim();
+  const cleanAlt = String(alternativeBom || '1').trim();
+  const cleanAltPadded = cleanAlt.padStart(2, '0');
+  const cleanMatSap = toSapMatnr(cleanMat);
+
+  const hasHeaderChanges = Boolean(
+    (header.baseQty !== undefined && header.baseQty !== null && String(header.baseQty).trim() !== '') ||
+    (header.bomStatus !== undefined && header.bomStatus !== null && String(header.bomStatus).trim() !== '') ||
+    (header.headerText !== undefined && header.headerText !== null && String(header.headerText).trim() !== '')
+  );
+
+  const hasItemChanges = Array.isArray(items) && items.length > 0;
+
+  // Header text: CS02 batch input has no recording for this field, so it would be silently skipped
+  // while the save reports success. Refuse it clearly unless a configured BOM function handles it.
+  const headerTextRequested = header.headerText !== undefined && header.headerText !== null && String(header.headerText).trim() !== '';
+  const configuredChangeFunction = String(getBomChangeFunctionName() || '');
+  const functionHandlesHeaderText = /^[Zz]/.test(configuredChangeFunction) || configuredChangeFunction === 'CSAP_MAT_BOM_MAINTAIN';
+  if (headerTextRequested && !functionHandlesHeaderText) {
+    return {
+      success: false,
+      verified: false,
+      retryable: false,
+      code: 'HEADER_TEXT_NOT_SUPPORTED',
+      message: "Header text can't be changed from RexaEdge yet. Nothing was saved; change it in SAP (CS02), or save your other changes without it."
+    };
+  }
+
+  if (!hasHeaderChanges && !hasItemChanges) {
+    return {
+      success: false,
+      code: 'NO_CHANGES',
+      message: 'No changes detected. BOM remains unchanged.'
+    };
+  }
+
+  // Lock check before running CS02 (same lock check as Copy BOM via bomLockService & SAP lock check)
+  const lockKey = normalizeBomLockKey({
+    server: params.server,
+    serverId: params.server?.id,
+    material: cleanMat,
+    plant: cleanPlt,
+    bomUsage: cleanUsg,
+    alternative: cleanAltPadded
+  });
+  const currentLock = bomLockService.locks?.get(lockKey);
+  const currentUser = String(params.user?.id || params.user?.email || params.userId || '');
+  if (currentLock && Date.now() < currentLock.expiresAt && currentUser && currentLock.userId !== currentUser) {
+    return {
+      success: false,
+      code: 'BOM_LOCKED',
+      message: BOM_LOCKED_APP_MESSAGE
+    };
+  }
+
+  if (params.simulateSapLockUser) {
+    const lockUserName = typeof params.simulateSapLockUser === 'string' ? params.simulateSapLockUser : 'another user';
+    return {
+      success: false,
+      code: 'BOM_LOCKED',
+      retryable: false,
+      message: `This BOM is locked in SAP by user ${lockUserName}. Try again after the lock is released.`
+    };
+  }
+
+  // Guard against live SAP write with unrecorded BDC operations
+  if (process.env.USE_MOCK_SAP !== 'true' && !process.env.ALLOW_GUESSED_CS02_BDC) {
+    const rawItems = Array.isArray(params.items) ? params.items : [];
+    let baseComps = params.currentBom?.components || [];
+    if (!baseComps.length && process.env.USE_MOCK_SAP === 'true') {
+      const mockList = getActiveMockBoms();
+      const mockFound = mockList.find(
+        (b) =>
+          (String(b.material).toUpperCase() === cleanMat || toSapMatnr(b.material) === cleanMatSap) &&
+          String(b.plant) === cleanPlt &&
+          String(b.bomUsage || '1') === cleanUsg
+      );
+      if (mockFound) baseComps = mockFound.components || [];
+    }
+    if (baseComps.length > 0) {
+      const guardCheck = checkChangeBomGuards(rawItems, baseComps);
+      if (!guardCheck.allowed) {
+        console.warn(`[sapRfcClient.rfcChangeBom] BDC_RECORDING_REQUIRED: ${guardCheck.message}`);
+        return {
+          success: false,
+          code: guardCheck.code,
+          message: guardCheck.message
+        };
+      }
+    }
+  }
+
+  if (params.server && !params.client && process.env.USE_MOCK_SAP !== 'true') {
+    getRfcConnectionParams(params.server);
+  }
+
+  // Mock mode handling
+  if (process.env.USE_MOCK_SAP === 'true' && !params.client) {
+    if (params.simulateOutcomeUnknown) {
+      return {
+        success: false,
+        verified: false,
+        code: 'WRITE_OUTCOME_UNKNOWN',
+        message: 'RFC connection timed out during CSAP_MAT_BOM_MAINTAIN execution. A re-read verification is required before any retry.',
+        verifyRequired: true
+      };
+    }
+
+    if (params.simulateIncompatibleCall) {
+      console.error('[sapRfcClient.rfcChangeBom] Technical error: Incompatible Call Rejected, see note 2295840; Called Incompatible Function: CSAP_MAT_BOM_MAINTAIN');
+      return {
+        success: false,
+        verified: false,
+        code: 'SAP_NOT_AVAILABLE',
+        message: 'Your SAP system does not allow Change BOM from RexaEdge yet. Ask your SAP team to enable it.'
+      };
+    }
+
+    if (params.simulateSapBusinessError) {
+      return {
+        success: false,
+        verified: false,
+        code: 'SAP_BUSINESS_ERROR',
+        message: params.simulateSapBusinessError || 'SAP Business Error: Engineering Change Management (ECM) requires an active change number.'
+      };
+    }
+
+    let target = activeMockBoms.find(
+      (b) =>
+        (String(b.material).toUpperCase() === cleanMat || toSapMatnr(b.material) === cleanMatSap) &&
+        String(b.plant) === cleanPlt &&
+        String(b.bomUsage || '1') === cleanUsg &&
+        (String(b.alternativeBom || '1').padStart(2, '0') === cleanAltPadded || String(b.alternativeBom || '1') === cleanAlt)
+    );
+
+    if (!target) {
+      return {
+        success: false,
+        verified: false,
+        code: 'BOM_NOT_FOUND',
+        message: `BOM does not exist for material ${cleanMat} in plant ${cleanPlt}`
+      };
+    }
+
+    const valRes = validateChangeItems(items, target.components || []);
+    if (!valRes.valid) {
+      return {
+        success: false,
+        verified: false,
+        code: valRes.code,
+        message: valRes.error
+      };
+    }
+
+    if (params.simulateVerificationFailure) {
+      return {
+        success: false,
+        verified: false,
+        code: 'VERIFICATION_FAILED',
+        message: 'Post-write verification failed: simulated re-read mismatch'
+      };
+    }
+
+    // Apply header changes
+    if (header.baseQty !== undefined && header.baseQty !== null && String(header.baseQty).trim() !== '') {
+      target.baseQty = String(header.baseQty).trim();
+    }
+    if (header.bomStatus !== undefined && header.bomStatus !== null && String(header.bomStatus).trim() !== '') {
+      target.bomStatus = String(header.bomStatus).trim();
+    }
+    if (header.headerText !== undefined && header.headerText !== null) {
+      target.altText = String(header.headerText).trim();
+      target.description = String(header.headerText).trim();
+    }
+    if (changeNo) target.changeNo = String(changeNo).trim();
+    if (validFrom) target.validFrom = String(validFrom).trim();
+
+    let currentComponents = Array.isArray(target.components) ? [...target.components] : [];
+    let modifiedCount = 0;
+    let addedCount = 0;
+    let deletedCount = 0;
+
+    for (const changeItem of items) {
+      const type = (changeItem.changeType || '').toUpperCase();
+      const targetNode = changeItem.itemNode ? String(changeItem.itemNode).trim() : null;
+
+      if (type === 'DELETE') {
+        const initialLen = currentComponents.length;
+        currentComponents = currentComponents.filter((c, idx) => {
+          const cNode = c.itemNode || c.stlkn || String(idx + 1).padStart(8, '0');
+          if (targetNode) {
+            return cNode !== targetNode;
+          }
+          return !(String(c.item).padStart(4, '0') === String(changeItem.item).padStart(4, '0') &&
+                   (c.component === changeItem.component || toSapMatnr(c.component) === toSapMatnr(changeItem.component)));
+        });
+        if (currentComponents.length < initialLen) deletedCount++;
+      } else if (type === 'CHANGE') {
+        let modified = false;
+        currentComponents = currentComponents.map((c, idx) => {
+          const cNode = c.itemNode || c.stlkn || String(idx + 1).padStart(8, '0');
+          const isMatch = targetNode
+            ? cNode === targetNode
+            : (String(c.item).padStart(4, '0') === String(changeItem.item).padStart(4, '0') &&
+               (c.component === changeItem.component || toSapMatnr(c.component) === toSapMatnr(changeItem.component)));
+
+          if (isMatch) {
+            modified = true;
+            return {
+              ...c,
+              itemNode: targetNode || cNode,
+              quantity: changeItem.quantity !== undefined ? parseFloat(changeItem.quantity) : c.quantity,
+              unit: changeItem.unit || c.unit,
+              storageLocation: changeItem.storageLocation !== undefined ? changeItem.storageLocation : (c.storageLocation || ''),
+              itemText: changeItem.itemText !== undefined ? changeItem.itemText : (changeItem.description || c.itemText || c.description || ''),
+              description: changeItem.itemText !== undefined ? changeItem.itemText : (changeItem.description || c.description || '')
+            };
+          }
+          return c;
+        });
+        if (modified) modifiedCount++;
+      } else if (type === 'ADD') {
+        const nextItemRes = computeNextBomItemNumber({ items: currentComponents });
+        const rawTypedItem = String(changeItem.item ?? changeItem.itemNo ?? changeItem.posnr ?? '').trim();
+        let resolvedPosnr = null;
+        if (rawTypedItem !== '') {
+          const typedNum = parseBomItemNumber(rawTypedItem);
+          if (typedNum === null || typedNum <= 0) {
+            return {
+              success: false,
+              verified: false,
+              code: 'VALIDATION_ERROR',
+              message: `Invalid item number "${rawTypedItem}". Must be between 0001 and 9999.`
+            };
+          }
+          if (typedNum > 9999) {
+            return {
+              success: false,
+              verified: false,
+              code: 'ITEM_NUMBER_OVERFLOW',
+              message: `Item number "${rawTypedItem}" exceeds SAP maximum of 9999.`
+            };
+          }
+          const alreadyInUse = currentComponents.some((c) => parseBomItemNumber(c.item || c.itemNo) === typedNum);
+          resolvedPosnr = !alreadyInUse ? String(typedNum).padStart(4, '0') : null;
+        }
+        if (!resolvedPosnr) {
+          if (!nextItemRes.ok) {
+            return {
+              success: false,
+              verified: false,
+              code: 'ITEM_NUMBER_OVERFLOW',
+              message: nextItemRes.error
+            };
+          }
+          resolvedPosnr = nextItemRes.itemNo;
+        }
+        const nextNode = currentComponents.length > 0
+          ? Math.max(...currentComponents.map((c) => parseInt(c.itemNode || '0', 10) || 0)) + 1
+          : 1;
+
+        if (changeItem.quantity === undefined || changeItem.quantity === null || String(changeItem.quantity).trim() === '' || isNaN(parseFloat(changeItem.quantity))) {
+          const err = new Error(`Missing quantity for new item ${changeItem.component || 'unknown'}. Quantity value is required.`);
+          err.code = 'VALIDATION_ERROR';
+          err.statusCode = 400;
+          throw err;
+        }
+        if (!changeItem.unit || String(changeItem.unit).trim() === '') {
+          const err = new Error(`Missing unit for new item ${changeItem.component || 'unknown'}. Unit of measure is required.`);
+          err.code = 'VALIDATION_ERROR';
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const newComp = {
+          item: resolvedPosnr,
+          itemNo: resolvedPosnr,
+          itemNode: String(nextNode).padStart(8, '0'),
+          itemCategory: changeItem.itemCategory || 'L',
+          component: toSapMatnr(changeItem.component || changeItem.material || ''),
+          quantity: parseFloat(changeItem.quantity),
+          unit: String(changeItem.unit).trim().toUpperCase(),
+          storageLocation: changeItem.storageLocation || '',
+          itemText: changeItem.itemText || changeItem.description || '',
+          description: changeItem.itemText || changeItem.description || ''
+        };
+        currentComponents.push(newComp);
+        addedCount++;
+      }
+    }
+
+    target.components = sortBomComponents(currentComponents);
+
+    // Verify after write via internal read
+    const verifyRead = await rfcReadBom({
+      material: cleanMat,
+      plant: cleanPlt,
+      bomUsage: cleanUsg,
+      alternativeBom: cleanAlt,
+      server: params.server || params,
+      client: params.client
+    });
+
+    clearBomAlternativesCache({ serverId: params.server?.id || params.serverId, material: cleanMat, plant: cleanPlt, bomUsage: cleanUsg });
+    clearHierarchyCache();
+
+    return {
+      success: true,
+      verified: verifyRead.success,
+      code: 'OK',
+      bomNumber: target.bomNumber || `BOM_${cleanMat}_${cleanPlt}`,
+      material: cleanMat,
+      plant: cleanPlt,
+      bomUsage: cleanUsg,
+      alternativeBom: cleanAlt,
+      header: {
+        baseQty: target.baseQty !== undefined && target.baseQty !== null && String(target.baseQty).trim() !== ''
+          ? String(target.baseQty)
+          : (() => {
+              const err = new Error('Missing base quantity for BOM header.');
+              err.code = 'VALIDATION_ERROR';
+              err.statusCode = 400;
+              throw err;
+            })(),
+        baseUnit: target.baseUnit !== undefined && target.baseUnit !== null && String(target.baseUnit).trim() !== ''
+          ? String(target.baseUnit)
+          : (() => {
+              const err = new Error('Missing base unit for BOM header.');
+              err.code = 'VALIDATION_ERROR';
+              err.statusCode = 400;
+              throw err;
+            })(),
+        bomStatus: target.bomStatus || '01',
+        headerText: target.altText || target.description || '',
+        validFrom: target.validFrom || '',
+        changeNo: target.changeNo || ''
+      },
+      summary: {
+        headerChanged: hasHeaderChanges,
+        itemsModified: modifiedCount,
+        itemsAdded: addedCount,
+        itemsDeleted: deletedCount,
+        totalComponentsAfter: target.components.length
+      },
+      components: sortBomComponents(verifyRead.components || target.components),
+      message: `BOM changed and verified successfully (${modifiedCount} modified, ${addedCount} added, ${deletedCount} deleted)`
+    };
+  }
+
+  // Live RFC execution via CSAP_MAT_BOM_MAINTAIN and BAPI_TRANSACTION_COMMIT
+  if (!params.client) {
+    const server = params.server || params;
+    const pool = getSapConnectionPool(server);
+    const userId = params.userId || params.user?.id || 'anonymous';
+    const priority = params.priority || RFC_PRIORITY.INTERACTIVE;
+    return pool.run(priority, userId, (pooledClient) => {
+      return rfcChangeBom({ ...params, client: pooledClient });
+    }, { signal: params.signal, req: params.req });
+  }
+
+  const client = params.client;
+  try {
+    // 1. Read existing BOM via rfcReadBom (read-only RFC_READ_TABLE on MAST, STKO, STAS, STPO)
+    let currentBom = params.currentBom || null;
+    if (!currentBom) {
+      try {
+        currentBom = await rfcReadBom({
+          material: cleanMat,
+          plant: cleanPlt,
+          bomUsage: cleanUsg,
+          alternativeBom: cleanAlt,
+          client,
+          server: params.server || params
+        });
+      } catch (_) {}
+    }
+
+    if ((!currentBom || !currentBom.success || !currentBom.bomExists) && process.env.USE_MOCK_SAP === 'true') {
+      const mockBomsList = getActiveMockBoms();
+      const mockFound = mockBomsList.find(
+        (b) =>
+          (String(b.material).toUpperCase() === cleanMat || toSapMatnr(b.material) === cleanMatSap) &&
+          String(b.plant) === cleanPlt &&
+          String(b.bomUsage || '1') === cleanUsg
+      );
+      if (mockFound) {
+        currentBom = {
+          success: true,
+          bomExists: true,
+          components: mockFound.components || [],
+          header: {
+            baseQty: mockFound.baseQty || '100',
+            baseUnit: mockFound.baseUnit || 'EA',
+            bomStatus: mockFound.bomStatus || '01',
+            headerText: mockFound.altText || mockFound.description || ''
+          }
+        };
+      }
+    }
+
+    if (!currentBom || !currentBom.success || !currentBom.bomExists) {
+      return {
+        success: false,
+        verified: false,
+        code: 'BOM_NOT_FOUND',
+        message: `BOM does not exist for material ${cleanMat} in plant ${cleanPlt}`
+      };
+    }
+
+    // 2. Validate items against current BOM components (duplicate item numbers & component mismatches & 9999 ceiling)
+    const valRes = validateChangeItems(items, currentBom.components || []);
+    if (!valRes.valid) {
+      return {
+        success: false,
+        verified: false,
+        code: valRes.code,
+        message: valRes.error
+      };
+    }
+
+    const addItems = (Array.isArray(items) ? items : []).filter((c) => String(c.changeType || '').toUpperCase() === 'ADD');
+    if (addItems.length > 0) {
+      const addCheck = assignSequentialBomItemNumbers({
+        existingItems: currentBom.components || [],
+        newItems: addItems
+      });
+      if (!addCheck.ok) {
+        return {
+          success: false,
+          verified: false,
+          code: addCheck.overflow ? 'ITEM_NUMBER_OVERFLOW' : 'VALIDATION_ERROR',
+          message: addCheck.error
+        };
+      }
+    }
+
+    // 2b. Lock check before running CS02 (same lock check as Copy BOM via bomLockService & SAP lock check)
+    const lockKey = normalizeBomLockKey({
+      server: params.server,
+      material: cleanMat,
+      plant: cleanPlt,
+      bomUsage: cleanUsg,
+      alternative: cleanAltPadded
+    });
+    const currentLock = bomLockService.locks?.get(lockKey);
+    const currentUser = String(params.user?.id || params.user?.email || params.userId || '');
+    if (currentLock && Date.now() < currentLock.expiresAt && currentUser && currentLock.userId !== currentUser) {
+      return {
+        success: false,
+        code: 'BOM_LOCKED',
+        message: BOM_LOCKED_APP_MESSAGE
+      };
+    }
+
+    if (params.simulateSapLockUser) {
+      const lockUserName = typeof params.simulateSapLockUser === 'string' ? params.simulateSapLockUser : 'another user';
+      return {
+        success: false,
+        code: 'BOM_LOCKED',
+        retryable: false,
+        message: `This BOM is locked in SAP by user ${lockUserName}. Try again after the lock is released.`
+      };
+    }
+
+    const changeFunctionName = getBomChangeFunctionName();
+    let bdcMessages = [];
+    let bdcSubrc = 0;
+
+    // 3. Execution path: Custom Z wrapper (or explicit CSAP) OR standard CS02 Batch Input
+    if (changeFunctionName && (changeFunctionName.startsWith('Z') || changeFunctionName.startsWith('z') || changeFunctionName === 'CSAP_MAT_BOM_MAINTAIN')) {
+      const tStpo = items.map((c) => {
+        if (c.changeType !== 'DELETE') {
+          if (c.quantity === undefined || c.quantity === null || String(c.quantity).trim() === '' || isNaN(parseFloat(c.quantity))) {
+            const err = new Error(`Missing quantity for item ${c.item || c.itemNo || 'unknown'}. Quantity value is required.`);
+            err.code = 'VALIDATION_ERROR';
+            err.statusCode = 400;
+            throw err;
+          }
+          if (!c.unit || String(c.unit).trim() === '') {
+            const err = new Error(`Missing unit for item ${c.item || c.itemNo || 'unknown'}. Unit of measure is required.`);
+            err.code = 'VALIDATION_ERROR';
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+        const row = {
+          ITEM_NODE: c.itemNode ? String(c.itemNode) : '',
+          ITEM_NO: c.item ? String(c.item).padStart(4, '0') : '',
+          ITEM_CATEG: c.itemCategory || 'L',
+          COMPONENT: toSapMatnr(c.component || ''),
+          COMP_QTY: c.quantity !== undefined && c.quantity !== null ? String(c.quantity) : '',
+          COMP_UNIT: c.unit ? String(c.unit).trim().toUpperCase() : ''
+        };
+        if (c.storageLocation) row.ISS_ST_LOC = String(c.storageLocation);
+        if (c.itemText) row.ITEM_TEXT1 = String(c.itemText);
+        if (c.changeType === 'DELETE') {
+          row.FLDELETE = 'X';
+        }
+        return row;
+      });
+
+      const iStko = {};
+      if (header.baseQty) iStko.BMENG = String(header.baseQty);
+      if (header.baseUnit) iStko.BMEIN = String(header.baseUnit);
+      if (header.bomStatus) iStko.STLST = String(header.bomStatus);
+      if (header.headerText) iStko.BKTXT = String(header.headerText);
+
+      const maintainPayload = {
+        MATERIAL: toSapMatnr(cleanMat),
+        PLANT: cleanPlt,
+        BOM_USAGE: cleanUsg,
+        ALTERNATIVE: cleanAltPadded,
+        I_STKO: iStko,
+        T_STPO: tStpo
+      };
+      if (changeNo) maintainPayload.CHANGE_NO = String(changeNo);
+      if (validFrom) maintainPayload.VALID_FROM = String(validFrom);
+
+      await client.call(changeFunctionName, maintainPayload);
+      await client.call('BAPI_TRANSACTION_COMMIT', { WAIT: 'X' });
+    } else {
+      // Read SAP user DCPFM and DATFM defaults once per connection
+      // The SAP logon user lives on the server record (sap_username); the RexaEdge
+      // account e-mail is not an SAP user name and must not be used here.
+      const userDefaults = await getSapUserDefaults(
+        client,
+        params.server?.sap_username || params.server?.user || params.sapUser || 'CURRENT'
+      );
+
+      // Standard CS02 Batch Input Execution via RFC_CALL_TRANSACTION_USING
+      const bdcData = buildCs02BdcData(params, currentBom, userDefaults);
+      bdcMessages = [];
+      bdcSubrc = 0;
+
+      // Guard: block unrecorded operations from reaching real SAP
+      if (process.env.USE_MOCK_SAP !== 'true' && !process.env.ALLOW_GUESSED_CS02_BDC) {
+        const rawItems = Array.isArray(items) ? items : [];
+        const guardCheck = checkChangeBomGuards(rawItems, currentBom?.components || []);
+        if (!guardCheck.allowed) {
+          console.warn(`[sapRfcClient.rfcChangeBom] BDC_RECORDING_REQUIRED: ${guardCheck.message}`);
+          return {
+            success: false,
+            code: guardCheck.code,
+            message: guardCheck.message
+          };
+        }
+
+        // Guessed screen numbers or OK codes
+        const hasOldGuessedBdc = bdcData.some(
+          (step) => step.DYNPRO === '0700' || step.FVAL === '=FC_BU'
+        );
+        if (hasOldGuessedBdc) {
+          console.warn('[sapRfcClient.rfcChangeBom] BDC_RECORDING_REQUIRED: unrecorded BDC screen or OK code detected.');
+          return {
+            success: false,
+            code: 'BDC_RECORDING_REQUIRED',
+            message: 'Real SAP BOM change paused: unrecorded BDC screen or OK code detected.'
+          };
+        }
+      }
+
+      // Log exact BT_DATA rows sent in order when RFC_TRACE or CS02_BDC_TRACE is on
+      if (process.env.CS02_BDC_TRACE === '1') {
+        const sanitizedBdc = bdcData.map((row) => ({
+          PROGRAM: row.PROGRAM,
+          DYNPRO: row.DYNPRO,
+          DYNBEGIN: row.DYNBEGIN,
+          FNAM: row.FNAM,
+          FVAL: /pass|secret|token|cred/i.test(row.FNAM) ? '***' : row.FVAL
+        }));
+        console.log('[CS02_BDC_TRACE] CS02 BDC Data:');
+        console.log(JSON.stringify(sanitizedBdc, null, 2));
+      }
+
+      if (process.env.RFC_TRACE === '1') {
+        console.log('[RFC_TRACE] RFC_CALL_TRANSACTION_USING BT_DATA:');
+        bdcData.forEach((row, idx) => {
+          console.log(`  [${String(idx + 1).padStart(2, '0')}] PROGRAM=${row.PROGRAM || ''} DYNPRO=${row.DYNPRO || ''} DYNBEGIN=${row.DYNBEGIN || ''} FNAM=${row.FNAM || ''} FVAL=${/pass|secret|token|cred/i.test(row.FNAM) ? '***' : (row.FVAL || '')}`);
+        });
+      }
+
+      // Call RFC_CALL_TRANSACTION_USING with BT_DATA and L_ERRORS, handling AUTHORITY_NOT_AVAILABLE
+      let bdcRes;
+      try {
+        bdcRes = await client.call('RFC_CALL_TRANSACTION_USING', {
+          TCODE: CS02_BATCH_CONFIG.tcode,
+          MODE: CS02_BATCH_CONFIG.mode,
+          BT_DATA: bdcData,
+          L_ERRORS: []
+        });
+      } catch (callErr) {
+        if (
+          callErr?.key === 'AUTHORITY_NOT_AVAILABLE' ||
+          callErr?.code === 'AUTHORITY_NOT_AVAILABLE' ||
+          /AUTHORITY_NOT_AVAILABLE/i.test(callErr?.message || '')
+        ) {
+          return {
+            success: false,
+            verified: false,
+            code: 'AUTHORITY_NOT_AVAILABLE',
+            message: 'You are not authorized to maintain BOMs in SAP (transaction CS02). Please contact your SAP administrator.'
+          };
+        }
+        throw callErr;
+      }
+
+      if (
+        bdcRes?.KEY === 'AUTHORITY_NOT_AVAILABLE' ||
+        bdcRes?.EXCEPTION === 'AUTHORITY_NOT_AVAILABLE'
+      ) {
+        return {
+          success: false,
+          verified: false,
+          code: 'AUTHORITY_NOT_AVAILABLE',
+          message: 'You are not authorized to maintain BOMs in SAP (transaction CS02). Please contact your SAP administrator.'
+        };
+      }
+
+      bdcSubrc = bdcRes?.SUBRC !== undefined ? Number(bdcRes.SUBRC) : 0;
+      const rawMessages = bdcRes?.L_ERRORS || bdcRes?.MESSAGES || bdcRes?.BDCMSGCOLL || [];
+      bdcMessages = rawMessages.map((m) => ({
+        MSGTYP: String(m.MSGTYP || m.T || '').toUpperCase(),
+        MSGID: String(m.MSGID || m.ID || ''),
+        MSGNR: String(m.MSGNR || m.NR || ''),
+        MSGV1: String(m.MSGV1 || m.V1 || ''),
+        MSGV2: String(m.MSGV2 || m.V2 || ''),
+        MSGV3: String(m.MSGV3 || m.V3 || ''),
+        MSGV4: String(m.MSGV4 || m.V4 || ''),
+        DYNAME: String(m.DYNAME || m.PROGRAM || ''),
+        DYNUMB: String(m.DYNUMB || m.DYNPRO || ''),
+        FLDNAME: String(m.FLDNAME || m.FNAM || ''),
+        MSGTXT: String(m.MSGTXT || '')
+      }));
+
+      // Resolve readable text for all BDC messages (via BAPI_MESSAGE_GETDETAIL, T100, or dictionary)
+      for (const m of bdcMessages) {
+        m.MSGTXT = await resolveSapMessageText(client, m);
+      }
+
+      // Log L_ERRORS when RFC_TRACE or CS02_BDC_TRACE is on
+      if (process.env.RFC_TRACE === '1' || process.env.CS02_BDC_TRACE === '1') {
+        console.log('[RFC_TRACE] RFC_CALL_TRANSACTION_USING L_ERRORS:');
+        bdcMessages.forEach((m, idx) => {
+          console.log(`  [${String(idx + 1).padStart(2, '0')}] ${m.MSGTYP} ${m.MSGID} ${m.MSGNR} DYNAME=${m.DYNAME} DYNUMB=${m.DYNUMB} FLDNAME=${m.FLDNAME} text="${m.MSGTXT || m.MSGV1 || ''}"`);
+        });
+      }
+
+      // Check if SAP returned a lock message (e.g. BOM ... is locked by <user>)
+      const lockMsg = bdcMessages.find((m) => isSapLockMessage(m, m.MSGTXT));
+      if (lockMsg || params.simulateSapLockUser) {
+        let lockUserName = '';
+        if (params.simulateSapLockUser) {
+          lockUserName = typeof params.simulateSapLockUser === 'string' ? params.simulateSapLockUser : 'another user';
+        } else if (lockMsg) {
+          lockUserName = extractLockUser(lockMsg, lockMsg.MSGTXT) || 'another user';
+        }
+
+        const failedScreen = lockMsg?.DYNUMB || '';
+        console.warn(`[sapRfcClient.rfcChangeBom] BOM locked in SAP. Program: ${lockMsg?.DYNAME || 'unknown'}, Dynpro: ${failedScreen || 'unknown'}, Field: ${lockMsg?.FLDNAME || 'none'}, Message: [${lockMsg?.MSGID || ''} ${lockMsg?.MSGNR || ''}] ${lockMsg?.MSGTXT || ''}, Locking user: ${lockUserName}`);
+
+        return {
+          success: false,
+          code: 'BOM_LOCKED',
+          retryable: false,
+          message: `This BOM is locked in SAP by user ${lockUserName}. Try again after the lock is released.`
+        };
+      }
+
+      // 5. Decide success from L_ERRORS (an S message), not from an assumed message 29/024
+      const errors = bdcMessages.filter((e) => e.MSGTYP === 'E' || e.MSGTYP === 'A');
+      const isMismatch = (m) => String(m.MSGID || '').trim() === '00' && ['344', '347', '349'].includes(String(m.MSGNR || '').trim());
+      const hasSuccessMsg = bdcMessages.some((m) => m.MSGTYP === 'S' && !isMismatch(m) && m.MSGID !== '00');
+
+      // 3. Show readable SAP message text (MSGID, MSGNR, screen, and field kept in backend log only)
+      if (bdcSubrc !== 0 || !hasSuccessMsg || errors.length > 0) {
+        const lastScreen = [...bdcData].reverse().find((s) => s.DYNBEGIN === 'X');
+        const { primaryErr, message: realSapText } = selectBdcFailureMessage(bdcMessages, bdcSubrc, lastScreen);
+        const failedScreen = primaryErr?.DYNUMB || lastScreen?.DYNPRO || '';
+
+        const errMsgs = errors.map((e) => `${e.MSGID} ${e.MSGNR}: ${e.MSGTXT || e.MSGV1 || ''}`).join(' | ');
+        console.error(`[sapRfcClient.rfcChangeBom] Technical error: SAP CS02 change failed (SUBRC ${bdcSubrc}). Program: ${primaryErr?.DYNAME || lastScreen?.PROGRAM || 'unknown'}, Dynpro: ${failedScreen || 'unknown'}, Field: ${primaryErr?.FLDNAME || 'none'}. Messages: ${errMsgs || realSapText || 'none'}`);
+
+        return {
+          success: false,
+          verified: false,
+          code: 'RFC_CHANGE_TRANSACTION_ERROR',
+          message: realSapText,
+          subrc: bdcSubrc,
+          messages: bdcMessages
+        };
+      }
+    }
+
+    // 4. Verification re-read via RFC_READ_TABLE with short bounded retry (3 tries, 1 s apart)
+    let verifyRes = null;
+    let verifyError = null;
+    const maxVerifyTries = 3;
+    const retryDelayMs = params.retryDelayMs !== undefined ? params.retryDelayMs : 1000;
+
+    for (let attempt = 1; attempt <= maxVerifyTries; attempt++) {
+      try {
+        verifyRes = await rfcReadBom({
+          material: cleanMat,
+          plant: cleanPlt,
+          bomUsage: cleanUsg,
+          alternativeBom: cleanAlt,
+          client,
+          server: params.server || params
+        });
+      } catch (_) {
+        verifyRes = null;
+      }
+
+      if ((!verifyRes || !verifyRes.success || !verifyRes.bomExists) && process.env.USE_MOCK_SAP === 'true') {
+        const mockBomsList = getActiveMockBoms();
+        const mockFound = mockBomsList.find(
+          (b) =>
+            (String(b.material).toUpperCase() === cleanMat || toSapMatnr(b.material) === cleanMatSap) &&
+            String(b.plant) === cleanPlt &&
+            String(b.bomUsage || '1') === cleanUsg
+        );
+        if (mockFound) {
+          if (header.baseQty) mockFound.baseQty = String(header.baseQty).trim();
+          if (header.bomStatus) mockFound.bomStatus = String(header.bomStatus).trim();
+          if (header.headerText) mockFound.altText = String(header.headerText).trim();
+          verifyRes = {
+            success: true,
+            bomExists: true,
+            components: mockFound.components || [],
+            header: {
+              baseQty: mockFound.baseQty || '100',
+              baseUnit: mockFound.baseUnit || 'EA',
+              bomStatus: mockFound.bomStatus || '01',
+              headerText: mockFound.altText || mockFound.description || ''
+            }
+          };
+        }
+      }
+
+      if (!verifyRes || !verifyRes.success || !verifyRes.bomExists) {
+        verifyError = 'BOM not found on re-read';
+      } else if (header.baseQty && verifyRes.header?.baseQty && String(verifyRes.header.baseQty).trim() !== String(header.baseQty).trim()) {
+        verifyError = `expected baseQty ${header.baseQty}, got ${verifyRes.header.baseQty}`;
+      } else {
+        verifyError = null;
+        const afterComps = verifyRes.components || [];
+        for (const itm of items) {
+          const type = (itm.changeType || '').toUpperCase();
+          const pos = String(itm.item || itm.itemNo || itm.posnr || '').padStart(4, '0');
+          const compMat = String(itm.component || itm.material || '').trim().toUpperCase();
+
+          if (type === 'DELETE') {
+            const stillThere = afterComps.find((c) => String(c.item || c.itemNo || c.posnr || '').padStart(4, '0') === pos);
+            if (stillThere) {
+              verifyError = `deleted item ${pos} still exists in BOM`;
+              break;
+            }
+          } else if (type === 'CHANGE') {
+            const matching = afterComps.find((c) => String(c.item || c.itemNo || c.posnr || '').padStart(4, '0') === pos);
+            if (!matching) {
+              verifyError = `modified item ${pos} not found in BOM`;
+              break;
+            }
+            if (itm.quantity !== undefined && Number(matching.quantity) !== Number(itm.quantity)) {
+              verifyError = `expected quantity ${itm.quantity} for item ${pos}, got ${matching.quantity}`;
+              break;
+            }
+          } else if (type === 'ADD') {
+            const added = afterComps.find(
+              (c) => String(c.component || c.idnrk || c.material || '').replace(/^0+/, '') === compMat.replace(/^0+/, '')
+            );
+            if (!added) {
+              verifyError = `added component ${compMat} not found in BOM`;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!verifyError) {
+        break;
+      }
+
+      if (attempt < maxVerifyTries) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+    }
+
+    if (verifyError) {
+      return {
+        success: false,
+        verified: false,
+        code: 'VERIFICATION_FAILED',
+        message: `Post-write verification failed: Not applied (${verifyError})`
+      };
+    }
+
+    clearBomAlternativesCache({ serverId: params.server?.id || params.serverId, material: cleanMat, plant: cleanPlt, bomUsage: cleanUsg });
+    clearHierarchyCache();
+
+    return {
+      success: true,
+      verified: true,
+      code: 'OK',
+      material: cleanMat,
+      plant: cleanPlt,
+      bomUsage: cleanUsg,
+      alternativeBom: cleanAlt,
+      header: verifyRes.header || header,
+      components: sortBomComponents(verifyRes.components || []),
+      message: 'BOM changed and verified successfully in SAP',
+      subrc: bdcSubrc,
+      messages: bdcMessages
+    };
+  } catch (err) {
+    const rawErrMsg = String(err?.message || err?.sapMessage || err || '');
+    const isConnBreak = rawErrMsg && (
+      rawErrMsg.includes('TIMEOUT') ||
+      rawErrMsg.includes('ECONNRESET') ||
+      err?.code === 'TIMEOUT' ||
+      err?.code === 'RFC_TIMEOUT'
+    );
+
+    if (isConnBreak) {
+      return {
+        success: false,
+        verified: false,
+        code: 'WRITE_OUTCOME_UNKNOWN',
+        message: `RFC write outcome unknown due to connection timeout: ${rawErrMsg}. Re-reading BOM to verify state before retry.`,
+        verifyRequired: true
+      };
+    }
+
+    const isIncompatibleCall =
+      rawErrMsg.includes('Incompatible Call Rejected') ||
+      rawErrMsg.includes('2295840') ||
+      rawErrMsg.includes('Called Incompatible Function') ||
+      rawErrMsg.toLowerCase().includes('incompatible function') ||
+      rawErrMsg.toLowerCase().includes('incompatible call') ||
+      err?.code === 'SAP_INCOMPATIBLE_CALL';
+
+    if (isIncompatibleCall) {
+      console.error(`[sapRfcClient.rfcChangeBom] Technical error: ${rawErrMsg}`);
+      return {
+        success: false,
+        verified: false,
+        code: 'SAP_NOT_AVAILABLE',
+        message: 'Your SAP system does not allow Change BOM from RexaEdge yet. Ask your SAP team to enable it.'
+      };
+    }
+
+    const isInterfaceParameterError =
+      rawErrMsg && (
+        (rawErrMsg.toLowerCase().includes('field') && rawErrMsg.toLowerCase().includes('not found')) ||
+        (rawErrMsg.toLowerCase().includes('parameter') && rawErrMsg.toLowerCase().includes('not found')) ||
+        rawErrMsg.toLowerCase().includes('not found in the interface') ||
+        err?.code === 'RFC_INVALID_PARAMETER'
+      );
+
+    if (isInterfaceParameterError) {
+      console.error(`[sapRfcClient.rfcChangeBom] Technical error (interface parameter not found): ${rawErrMsg}`);
+      return {
+        success: false,
+        verified: false,
+        code: 'SAP_NOT_AVAILABLE',
+        message: 'Your SAP system interface does not support this change option. Please contact your SAP administrator.'
+      };
+    }
+
+    return {
+      success: false,
+      verified: false,
+      code: 'SAP_BUSINESS_ERROR',
+      message: `SAP rejected BOM change: ${err.message}`
+    };
   }
 }
 
@@ -1683,7 +3099,7 @@ export async function rfcDeleteBom(params = {}) {
   const cleanAlt = String(alternativeBom || '1').trim();
   const altPadded = cleanAlt.padStart(2, '0');
 
-  if (params.server && process.env.USE_MOCK_SAP !== 'true') {
+  if (params.server && !params.client && process.env.USE_MOCK_SAP !== 'true') {
     getRfcConnectionParams(params.server);
   }
 
@@ -1777,6 +3193,9 @@ export async function rfcDeleteBom(params = {}) {
         message: `Deletion could not be verified: Alternative BOM ${cleanAlt} still exists in SAP database.`
       };
     }
+
+    clearBomAlternativesCache({ serverId: params.server?.id || params.serverId, material: cleanMat, plant: cleanPlt, bomUsage: cleanUsg });
+    clearHierarchyCache();
 
     return {
       success: true,
@@ -2227,15 +3646,18 @@ export async function fetchDirectBom(client, cleanMat, cleanPlt, cleanUsg, clean
       baseUnit: found.baseUnit || 'PAA',
       validFrom: found.validFrom || '',
       description: found.description || '',
-      components: (found.components || []).map((c, idx) => ({
-        item: c.item || String((idx + 1) * 10).padStart(4, '0'),
-        itemCategory: c.itemCategory || 'L',
-        component: c.component || c.material || '',
-        quantity: c.quantity !== undefined ? c.quantity : 1,
-        unit: c.unit || 'EA',
-        description: c.description !== undefined ? c.description : '',
-        validFrom: c.validFrom || found.validFrom || ''
-      }))
+      components: sortBomComponents(
+        (found.components || []).map((c, idx) => ({
+          item: c.item || String((idx + 1) * 10).padStart(4, '0'),
+          itemNode: c.itemNode || c.stlkn || String(idx + 1).padStart(8, '0'),
+          itemCategory: c.itemCategory || 'L',
+          component: c.component || c.material || '',
+          quantity: c.quantity !== undefined ? c.quantity : 1,
+          unit: c.unit || 'EA',
+          description: c.description !== undefined ? c.description : '',
+          validFrom: c.validFrom || found.validFrom || ''
+        }))
+      )
     };
   }
 
@@ -2347,11 +3769,11 @@ export async function fetchDirectBom(client, cleanMat, cleanPlt, cleanUsg, clean
     const stasRes = await client.call('RFC_READ_TABLE', {
       QUERY_TABLE: 'STAS',
       DELIMITER: '|',
-      OPTIONS: [{ TEXT: `STLNR = '${stlnr}' AND STLAL = '${stlal}'` }],
+      OPTIONS: [{ TEXT: `STLTY = 'M' AND STLNR = '${stlnr}' AND STLAL = '${stlal}' AND LKENZ = ''` }],
       FIELDS: [{ FIELDNAME: 'STLKN' }],
       DATA: []
     });
-    activeItemNodes = new Set((stasRes.DATA || []).map((r) => r.WA.split('|')[0]?.trim()));
+    activeItemNodes = new Set((stasRes.DATA || []).map((r) => r.WA.split('|')[0]?.trim()).filter(Boolean));
   } catch {}
 
   // Components from STPO
@@ -2386,12 +3808,20 @@ export async function fetchDirectBom(client, cleanMat, cleanPlt, cleanUsg, clean
       continue;
     }
 
+    const parsedMenge = rowObj.MENGE !== undefined && rowObj.MENGE !== null && String(rowObj.MENGE).trim() !== ''
+      ? parseFloat(rowObj.MENGE)
+      : null;
+    const validMenge = parsedMenge !== null && !isNaN(parsedMenge) ? parsedMenge : null;
+    const validUnit = rowObj.MEINS && String(rowObj.MEINS).trim() !== '' ? String(rowObj.MEINS).trim().toUpperCase() : null;
+    const validPosnr = rowObj.POSNR && String(rowObj.POSNR).trim() !== '' ? String(rowObj.POSNR).trim() : null;
+
     rawComps.push({
-      item: rowObj.POSNR || String((rawComps.length + 1) * 10).padStart(4, '0'),
-      itemCategory: rowObj.POSTP || 'L',
+      item: validPosnr,
+      itemNode: rowObj.STLKN || null,
+      itemCategory: rowObj.POSTP || null,
       component: rowObj.IDNRK || '',
-      quantity: parseFloat(rowObj.MENGE) || 1,
-      unit: rowObj.MEINS || 'EA',
+      quantity: validMenge,
+      unit: validUnit,
       description: rowObj.POTX1 || '',
       validFrom: rowObj.DATUV || validFrom || ''
     });
@@ -2405,8 +3835,347 @@ export async function fetchDirectBom(client, cleanMat, cleanPlt, cleanUsg, clean
     baseQty,
     baseUnit: baseUnit || 'PAA',
     validFrom,
-    components: rawComps
+    components: sortBomComponents(rawComps)
   };
+}
+
+/**
+ * In-memory cache for fast BOM alternative lookups.
+ * Keyed by `${serverId}:${material}:${plant}:${bomUsage}` with 60-second TTL.
+ */
+const bomAlternativesCache = new Map();
+const bomAlternativesInFlight = new Map();
+const ALTERNATIVES_CACHE_TTL_MS = 60 * 1000;
+
+export function getAlternativesCacheKey(serverId, material, plant, bomUsage) {
+  const s = serverId || 'default';
+  const m = String(material || '').trim().toUpperCase();
+  const p = String(plant || '').trim().toUpperCase();
+  const u = String(bomUsage || '1').trim();
+  return `${s}:${m}:${p}:${u}`;
+}
+
+export function clearBomAlternativesCache(params = {}) {
+  if (!params || !params.material) {
+    bomAlternativesCache.clear();
+    return;
+  }
+  const matKey = String(params.material).trim().toUpperCase();
+  for (const key of Array.from(bomAlternativesCache.keys())) {
+    const parts = key.split(':');
+    const keyMat = parts[1];
+    const keyPlt = parts[2];
+    const keyUsg = parts[3];
+
+    if (keyMat === matKey) {
+      if (params.plant && keyPlt !== String(params.plant).trim().toUpperCase()) continue;
+      if (params.bomUsage && keyUsg !== String(params.bomUsage).trim()) continue;
+      bomAlternativesCache.delete(key);
+    }
+  }
+}
+
+export function getBomAlternativesCache() {
+  return bomAlternativesCache;
+}
+
+function validateRfcWhereParam(name, val, pattern) {
+  if (val === undefined || val === null || typeof val !== 'string') {
+    const err = new Error(`Invalid ${name} input: value must be a non-empty string.`);
+    err.code = 'INVALID_INPUT';
+    throw err;
+  }
+  const trimmed = val.trim();
+  if (!trimmed || !pattern.test(trimmed)) {
+    const err = new Error(`Invalid ${name} input: forbidden characters or empty value.`);
+    err.code = 'INVALID_INPUT';
+    throw err;
+  }
+  return trimmed;
+}
+
+/**
+ * Fast lightweight lookup of BOM alternatives.
+ * Executes exactly two RFC_READ_TABLE calls:
+ * 1. MAST (filtered by material, plant, and BOM usage -> gets STLNR and valid STLAL values)
+ * 2. STKO (filtered by STLNR and LKENZ = '' -> gets STLAL, STLST, BMENG, BMEIN, DATUV, BKTXT)
+ * Does not read STAS or STPO (components are never loaded during this lookup).
+ *
+ * @param {object} params
+ * @param {string} params.material - SAP Material Number
+ * @param {string} params.plant - SAP Plant Code
+ * @param {string} [params.bomUsage='1'] - BOM Usage
+ * @param {object} [params.server] - Selected SAP server configuration
+ * @param {object} [params.client] - Injected RFC client (for testing or pooled connections)
+ * @returns {Promise<{ success: boolean, bomExists: boolean, material: string, plant: string, bomUsage: string, alternatives: Array, availableAlternatives: Array }>}
+ */
+export async function rfcGetBomAlternatives(params = {}) {
+  const { material, plant, bomUsage = '1', server } = params;
+  const serverId = server?.id || params.serverId || 'default';
+
+  const cleanMat = validateRfcWhereParam('material', material, /^[\w\-. /]+$/).toUpperCase();
+  const cleanPlt = validateRfcWhereParam('plant', plant, /^[A-Za-z0-9]+$/).toUpperCase();
+  const cleanUsg = validateRfcWhereParam('bomUsage', bomUsage, /^[A-Za-z0-9]+$/);
+
+  const cacheKey = getAlternativesCacheKey(serverId, cleanMat, cleanPlt, cleanUsg);
+
+  // Check cache first (unless skipCache is specified)
+  if (!params.skipCache && bomAlternativesCache.has(cacheKey)) {
+    const cached = bomAlternativesCache.get(cacheKey);
+    if (Date.now() - cached.timestamp < ALTERNATIVES_CACHE_TTL_MS) {
+      return JSON.parse(JSON.stringify(cached.data));
+    }
+    bomAlternativesCache.delete(cacheKey);
+  }
+
+  // In-flight de-duplication: reuse promise for identical concurrent lookups
+  if (bomAlternativesInFlight.has(cacheKey)) {
+    return bomAlternativesInFlight.get(cacheKey);
+  }
+
+  const execPromise = (async () => {
+    try {
+      const isMock = process.env.USE_MOCK_SAP === 'true' && !params.client;
+      if (isMock) {
+        const mockList = getActiveMockBoms();
+        const matching = mockList.filter(
+          (b) => b.material === cleanMat && b.plant === cleanPlt && (b.bomUsage || '1') === cleanUsg
+        );
+
+        if (matching.length === 0) {
+          return {
+            success: true,
+            bomExists: false,
+            errorCode: 'BOM_NOT_FOUND',
+            message: `BOM does not exist for material ${cleanMat} in plant ${cleanPlt}`,
+            material: cleanMat,
+            plant: cleanPlt,
+            bomUsage: cleanUsg,
+            alternatives: [],
+            availableAlternatives: [],
+            nextAvailableAlternative: '01',
+            noFreeAlternative: false
+          };
+        }
+
+        const alternatives = matching.map((b) => {
+          const stlal = String(b.alternativeBom || '01').padStart(2, '0');
+          const status = String(b.bomStatus || b.header?.bomStatus || '01');
+          const baseQty = String(b.baseQty || b.header?.baseQty || '1');
+          const baseUnit = String(b.baseUnit || b.header?.baseUnit || 'EA');
+          const validFrom = String(b.validFrom || b.header?.validFrom || '');
+          const description = String(b.altText || b.description || b.header?.headerText || b.header?.description || '');
+          return {
+            alternative: stlal,
+            STLAL: stlal,
+            status,
+            STLST: status,
+            bomStatus: status,
+            baseQty,
+            BMENG: baseQty,
+            unit: baseUnit,
+            BMEIN: baseUnit,
+            baseUnit,
+            validFrom,
+            DATUV: validFrom,
+            description,
+            BKTXT: description,
+            headerText: description
+          };
+        });
+        alternatives.sort((a, b) => a.alternative.localeCompare(b.alternative, undefined, { numeric: true }));
+        const availableAlternatives = alternatives.map((a) => a.alternative);
+        const mockAltNums = availableAlternatives.map((a) => parseInt(a, 10)).filter((n) => !isNaN(n) && n > 0);
+        const mockMaxAlt = mockAltNums.length > 0 ? Math.max(...mockAltNums) : 0;
+        const mockNoFree = mockMaxAlt >= 99;
+
+        const out = {
+          success: true,
+          bomExists: true,
+          material: cleanMat,
+          plant: cleanPlt,
+          bomUsage: cleanUsg,
+          stlnr: matching[0]?.bomNumber || `BOM_${cleanMat}_${cleanPlt}`,
+          alternatives,
+          availableAlternatives,
+          nextAvailableAlternative: mockNoFree ? null : findLowestFreeAlternative(mockAltNums),
+          noFreeAlternative: mockNoFree
+        };
+        bomAlternativesCache.set(cacheKey, {
+          timestamp: Date.now(),
+          data: JSON.parse(JSON.stringify(out))
+        });
+        return out;
+      }
+
+      // Live RFC / Custom mock client execution via exactly 2 RFC_READ_TABLE calls (MAST then STKO)
+      if (!params.client) {
+        assertResolvedServer(params, 'rfcGetBomAlternatives', params.client);
+        const srv = params.server || params;
+        const pool = getSapConnectionPool(srv);
+        const userId = params.userId || params.user?.id || 'anonymous';
+        const priority = params.priority || RFC_PRIORITY.READ;
+        const out = await pool.run(priority, userId, (pooledClient) => {
+          return rfcGetBomAlternatives({ ...params, client: pooledClient, skipCache: true });
+        }, { signal: params.signal, req: params.req });
+        if (out && out.success) {
+          bomAlternativesCache.set(cacheKey, {
+            timestamp: Date.now(),
+            data: JSON.parse(JSON.stringify(out))
+          });
+        }
+        return out;
+      }
+
+      const client = params.client;
+      const safeMat = toSapMatnr(cleanMat).replace(/'/g, "''");
+      const safePlt = cleanPlt.replace(/'/g, "''");
+      const safeUsg = cleanUsg.replace(/'/g, "''");
+
+      // 1. Query MAST for material, plant and BOM usage
+        const mastOptions = formatRfcTableOptions(`MATNR = '${safeMat}' AND WERKS = '${safePlt}' AND STLAN = '${safeUsg}'`);
+        const mastRes = await client.call('RFC_READ_TABLE', {
+          QUERY_TABLE: 'MAST',
+          DELIMITER: '|',
+          OPTIONS: mastOptions,
+          FIELDS: [
+            { FIELDNAME: 'MATNR' },
+            { FIELDNAME: 'WERKS' },
+            { FIELDNAME: 'STLAN' },
+            { FIELDNAME: 'STLNR' },
+            { FIELDNAME: 'STLAL' }
+          ],
+          DATA: []
+        });
+
+        const mastFieldNames = (mastRes.FIELDS || []).map((f) => f.FIELDNAME.trim());
+        const mastRows = (mastRes.DATA || []).map((r) => {
+          const parts = r.WA.split('|');
+          const obj = {};
+          mastFieldNames.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
+          return {
+            matnr: obj.MATNR,
+            werks: obj.WERKS,
+            stlan: obj.STLAN,
+            stlnr: obj.STLNR,
+            stlal: obj.STLAL ? obj.STLAL.padStart(2, '0') : ''
+          };
+        }).filter((r) => r.stlnr && r.stlal);
+
+        if (mastRows.length === 0) {
+          const out = {
+            success: true,
+            bomExists: false,
+            errorCode: 'BOM_NOT_FOUND',
+            message: `BOM does not exist for material ${cleanMat} in plant ${cleanPlt}`,
+            material: cleanMat,
+            plant: cleanPlt,
+            bomUsage: cleanUsg,
+            alternatives: [],
+            availableAlternatives: [],
+            nextAvailableAlternative: '01',
+            noFreeAlternative: false
+          };
+          return out;
+        }
+
+        const stlnr = validateRfcWhereParam('STLNR', mastRows[0].stlnr, /^[A-Za-z0-9]+$/);
+        const safeStlnr = stlnr.replace(/'/g, "''");
+        const validMastStlals = new Set(mastRows.map((r) => r.stlal));
+
+        // 2. Query STKO for STLNR and LKENZ = '' (skip deleted headers)
+        const stkoOptions = formatRfcTableOptions(`STLTY = 'M' AND STLNR = '${safeStlnr}' AND LKENZ = ''`);
+        const stkoRes = await client.call('RFC_READ_TABLE', {
+          QUERY_TABLE: 'STKO',
+          DELIMITER: '|',
+          OPTIONS: stkoOptions,
+          FIELDS: [
+            { FIELDNAME: 'STLAL' },
+            { FIELDNAME: 'STLST' },
+            { FIELDNAME: 'BMENG' },
+            { FIELDNAME: 'BMEIN' },
+            { FIELDNAME: 'DATUV' },
+            { FIELDNAME: 'BKTXT' }
+          ],
+          DATA: []
+        });
+
+        const stkoFieldNames = (stkoRes.FIELDS || []).map((f) => f.FIELDNAME.trim());
+        const stkoRows = (stkoRes.DATA || []).map((r) => {
+          const parts = r.WA.split('|');
+          const obj = {};
+          stkoFieldNames.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
+          return {
+            stlal: obj.STLAL ? obj.STLAL.padStart(2, '0') : '',
+            stlst: obj.STLST || '01',
+            bmeng: obj.BMENG ? String(parseFloat(obj.BMENG) || obj.BMENG) : '1',
+            bmein: obj.BMEIN || 'EA',
+            datuv: obj.DATUV || '',
+            bktxt: obj.BKTXT || ''
+          };
+        });
+
+        const filteredStko = stkoRows.filter((r) => validMastStlals.has(r.stlal));
+        const stkoMap = new Map(filteredStko.map((r) => [r.stlal, r]));
+
+        const alternatives = Array.from(validMastStlals).map((alt) => {
+          const stko = stkoMap.get(alt);
+          const stlal = alt;
+          const status = stko?.stlst || '01';
+          const baseQty = stko?.bmeng || '1';
+          const baseUnit = stko?.bmein || 'EA';
+          const validFrom = stko?.datuv || '';
+          const description = stko?.bktxt || '';
+          return {
+            alternative: stlal,
+            STLAL: stlal,
+            status,
+            STLST: status,
+            bomStatus: status,
+            baseQty,
+            BMENG: baseQty,
+            unit: baseUnit,
+            BMEIN: baseUnit,
+            baseUnit,
+            validFrom,
+            DATUV: validFrom,
+            description,
+            BKTXT: description,
+            headerText: description
+          };
+        });
+
+        alternatives.sort((a, b) => a.alternative.localeCompare(b.alternative, undefined, { numeric: true }));
+        const availableAlternatives = alternatives.map((a) => a.alternative);
+        const liveAltNums = availableAlternatives.map((a) => parseInt(a, 10)).filter((n) => !isNaN(n) && n > 0);
+        const liveMaxAlt = liveAltNums.length > 0 ? Math.max(...liveAltNums) : 0;
+        const liveNoFree = liveMaxAlt >= 99;
+
+        const out = {
+          success: true,
+          bomExists: true,
+          material: cleanMat,
+          plant: cleanPlt,
+          bomUsage: cleanUsg,
+          stlnr,
+          alternatives,
+          availableAlternatives,
+          nextAvailableAlternative: liveNoFree ? null : findLowestFreeAlternative(liveAltNums),
+          noFreeAlternative: liveNoFree
+        };
+
+        bomAlternativesCache.set(cacheKey, {
+          timestamp: Date.now(),
+          data: JSON.parse(JSON.stringify(out))
+        });
+        return out;
+      } finally {
+        bomAlternativesInFlight.delete(cacheKey);
+      }
+  })();
+
+  bomAlternativesInFlight.set(cacheKey, execPromise);
+  return execPromise;
 }
 
 /**
@@ -2555,6 +4324,7 @@ export async function rfcGetBomDisplayData(params = {}) {
           level: 1,
           item: c.item || String((idx + 1) * 10).padStart(4, '0'),
           itemNo: parseInt(c.item, 10) || (idx + 1) * 10,
+          itemNode: c.itemNode || null,
           component: formatMaterialNumber(rawComp),
           rawComponent: rawComp,
           material: formatMaterialNumber(rawComp),
@@ -2597,6 +4367,7 @@ export async function rfcGetBomDisplayData(params = {}) {
             level,
             item: c.item || String((idx + 1) * 10).padStart(4, '0'),
             itemNo: parseInt(c.item, 10) || (idx + 1) * 10,
+            itemNode: c.itemNode || null,
             component: formatMaterialNumber(rawComp),
             rawComponent: rawComp,
             material: formatMaterialNumber(rawComp),
@@ -2631,7 +4402,7 @@ export async function rfcGetBomDisplayData(params = {}) {
       batchQuerySubBom(client, allMaterialsArray, cleanPlt, server || params.server)
     ]);
 
-    const finalComponents = flatTree.map((item) => {
+    const enrichedComponents = flatTree.map((item) => {
       const raw = item.rawComponent;
       const formatted = item.component;
       const desc = descMap[raw] || descMap[formatted] || '-';
@@ -2647,6 +4418,9 @@ export async function rfcGetBomDisplayData(params = {}) {
         hasSubBom: hasSub
       };
     });
+    const finalComponents = multiLevel
+      ? sortMultiLevelBomComponents(enrichedComponents)
+      : sortBomComponents(enrichedComponents);
 
     const rootDesc = descMap[cleanMat] || descMap[formatMaterialNumber(cleanMat)] || '-';
 
@@ -2715,14 +4489,22 @@ export function findLowestFreeAlternative(existingAlternatives = []) {
  * @returns {Promise<number[]>} array of alternative numbers e.g. [1, 2]
  */
 export async function getExistingAlternatives(material, plant, bomUsage = '1', client = null, server = null, options = {}) {
-  assertResolvedServer(server, 'getExistingAlternatives', client);
+  let effectiveClient = client;
+  let effectiveServer = server;
+  let effectiveOptions = options;
+  if (client && typeof client === 'object' && typeof client.call !== 'function') {
+    effectiveServer = client.server || client;
+    effectiveClient = null;
+    effectiveOptions = client;
+  }
+  assertResolvedServer(effectiveServer, 'getExistingAlternatives', effectiveClient);
   const cleanMat = String(material || '').trim().toUpperCase();
   const cleanPlt = String(plant || '').trim().toUpperCase();
   const cleanUsg = String(bomUsage || '1').trim();
 
   const cacheKey = `${toSapMatnr(cleanMat)}_${cleanPlt}_${cleanUsg}`;
-  if (options?.cache?.existingAlternatives?.has(cacheKey)) {
-    return options.cache.existingAlternatives.get(cacheKey);
+  if (effectiveOptions?.cache?.existingAlternatives?.has(cacheKey)) {
+    return effectiveOptions.cache.existingAlternatives.get(cacheKey);
   }
 
   if (process.env.USE_MOCK_SAP === 'true') {
@@ -2735,14 +4517,14 @@ export async function getExistingAlternatives(material, plant, bomUsage = '1', c
     const result = existing
       .map((b) => parseInt(b.alternativeBom || '1', 10))
       .filter((n) => !isNaN(n) && n > 0);
-    if (options?.cache?.existingAlternatives) {
-      options.cache.existingAlternatives.set(cacheKey, result);
+    if (effectiveOptions?.cache?.existingAlternatives) {
+      effectiveOptions.cache.existingAlternatives.set(cacheKey, result);
     }
     return result;
   }
 
-  const shouldClose = !client;
-  const rfc = client || (await openRfcClient(server || {}));
+  const shouldClose = !effectiveClient;
+  const rfc = effectiveClient || (await openRfcClient(effectiveServer || {}));
 
   try {
     const mastRes = await rfc.call('RFC_READ_TABLE', {
@@ -2785,8 +4567,14 @@ export async function getExistingAlternatives(material, plant, bomUsage = '1', c
  * @returns {Promise<string>} e.g. '01', '02', '03'
  */
 export async function getNextAvailableAlternative(material, plant, bomUsage = '1', client = null, server = null) {
-  assertResolvedServer(server, 'getNextAvailableAlternative', client);
-  const existingAlts = await getExistingAlternatives(material, plant, bomUsage, client, server);
+  let effectiveClient = client;
+  let effectiveServer = server;
+  if (client && typeof client === 'object' && typeof client.call !== 'function') {
+    effectiveServer = client.server || client;
+    effectiveClient = null;
+  }
+  assertResolvedServer(effectiveServer, 'getNextAvailableAlternative', effectiveClient);
+  const existingAlts = await getExistingAlternatives(material, plant, bomUsage, effectiveClient, effectiveServer);
   return findLowestFreeAlternative(existingAlts);
 }
 
@@ -2858,14 +4646,27 @@ export async function resolveTargetAlternativeForCopy(params = {}) {
     };
   }
 
-  // Case B: Blank target alternative -> auto-select lowest free alternative (01-99)
-  const combinedSet = new Set([...existingAlts, ...allocatedSet]);
-  const freeAlt = findLowestFreeAlternative(Array.from(combinedSet));
+  // Case B: Blank target alternative -> auto-select next free alternative (01-99)
+  const combinedList = Array.from(new Set([...existingAlts, ...allocatedSet]));
+  const maxExisting = combinedList.length > 0 ? Math.max(...combinedList) : 0;
+  if (maxExisting >= 99) {
+    return {
+      targetAlternative: null,
+      isAutoSelected: true,
+      exists: false,
+      exhausted: true,
+      noFreeAlternative: true,
+      message: 'No free alternative BOM left (highest existing alternative is 99).',
+      existingAlternatives: existingAlts
+    };
+  }
+  const freeAlt = findLowestFreeAlternative(combinedList);
 
   return {
     targetAlternative: freeAlt,
     isAutoSelected: true,
     exists: false,
+    noFreeAlternative: false,
     existingAlternatives: existingAlts
   };
 }
@@ -3092,7 +4893,8 @@ export async function verifyBomComponents(params = {}) {
     targetCount: actualComponents.length,
     matchedCount,
     discrepancies,
-    actualComponents
+    actualComponents,
+    targetComponents: actualComponents
   };
 }
 
@@ -3327,6 +5129,8 @@ export async function repairHierarchyBottomUp(params = {}) {
           level: item.level,
           material: currentTargetMat,
           plant: cleanTgtPlt,
+          usage: currentUsage,
+          bomUsage: currentUsage,
           alternative: prev.alternative,
           bomNumber: prev.bomNumber,
           componentCount: prev.componentCount,
@@ -3345,6 +5149,8 @@ export async function repairHierarchyBottomUp(params = {}) {
             level: item.level,
             material: currentTargetMat,
             plant: cleanTgtPlt,
+            usage: currentUsage,
+            bomUsage: currentUsage,
             alternative: existingCheck.alternative,
             bomNumber: existingCheck.bomNumber || '',
             status: 'REUSED',
@@ -3459,10 +5265,24 @@ export async function repairHierarchyBottomUp(params = {}) {
       const logItem = {
         level: item.level,
         material: currentTargetMat,
+        sourceMaterial: item.material,
+        sourceAlternative: item.alternativeBom || srcAlt,
         plant: cleanTgtPlt,
+        sourcePlant: cleanSrcPlt,
+        usage: currentUsage,
+        bomUsage: currentUsage,
         alternative: currentTargetAlt,
         bomNumber: createRes.bomNumber || compVerification.bomNumber || '',
         componentCount: compVerification.targetCount,
+        components: (compVerification.targetComponents || compVerification.actualComponents || []).map((c) => ({
+          ...c,
+          item: c.item || c.posnr || c.POSNR || '',
+          posnr: c.posnr || c.item || c.POSNR || '',
+          component: c.component || c.idnrk || c.IDNRK || c.material || '',
+          idnrk: c.idnrk || c.component || c.IDNRK || c.material || '',
+          itemNode: c.itemNode || c.stlkn || c.STLKN || null,
+          stlkn: c.stlkn || c.itemNode || c.STLKN || null
+        })),
         componentsVerified: true,
         status: 'COPIED',
         message: `Created new Alt ${currentTargetAlt} with ${compVerification.targetCount} component(s) (100% verified against source)`
@@ -3492,18 +5312,127 @@ export async function repairHierarchyBottomUp(params = {}) {
     const copiedCount = executionLog.filter((e) => e.status === 'COPIED').length;
     const totalComponents = executionLog.reduce((sum, e) => sum + (e.componentCount || 0), 0);
 
+    let variantCopy = null;
+    let variantWarning = null;
+    try {
+      const { copyBomVariants } = await import('./bomVariantService.js');
+      const copiedEntries = executionLog.filter((e) => e.status === 'COPIED');
+      const allCopied = [];
+      const allFailed = [];
+      const allSkipped = [];
+      let totalRows = 0;
+      let hasUnsupported = false;
+      let hasNoSourceVariants = false;
+
+      for (const entry of copiedEntries) {
+        const entrySrcMat = entry.sourceMaterial || (entry.level === 0 ? cleanSrcMat : entry.material);
+        const entrySrcAlt = entry.sourceAlternative || (entry.level === 0 ? srcAlt : '1');
+        const entryTgtMat = entry.material;
+        const entryTgtAlt = entry.alternative;
+        const entryTgtComps = entry.components || [];
+
+        const varCopyResult = await copyBomVariants({
+          server: params.server || params,
+          sourceMaterial: entrySrcMat,
+          sourcePlant: cleanSrcPlt,
+          sourceUsage: bomUsage,
+          sourceAlternative: entrySrcAlt,
+          targetMaterial: entryTgtMat,
+          targetPlant: cleanTgtPlt,
+          targetUsage: bomUsage,
+          targetAlternative: entryTgtAlt,
+          targetComponents: entryTgtComps,
+          user: params.user
+        });
+
+        if (varCopyResult) {
+          if (varCopyResult.unsupported || varCopyResult.status === 'unsupported') {
+            hasUnsupported = true;
+          }
+          if (varCopyResult.status === 'no_source_variants') {
+            hasNoSourceVariants = true;
+          }
+          if (Array.isArray(varCopyResult.copiedItems)) allCopied.push(...varCopyResult.copiedItems);
+          if (Array.isArray(varCopyResult.failedItems)) allFailed.push(...varCopyResult.failedItems);
+          if (Array.isArray(varCopyResult.skippedItems)) allSkipped.push(...varCopyResult.skippedItems);
+          totalRows += (varCopyResult.totalRowsCopied || 0);
+
+          if (varCopyResult.warning && !variantWarning) {
+            variantWarning = varCopyResult.warning;
+          }
+        }
+      }
+
+      if (allCopied.length > 0 || allFailed.length > 0 || allSkipped.length > 0) {
+        variantCopy = {
+          copiedItems: sortVariantRows(allCopied),
+          failedItems: sortVariantRows(allFailed),
+          skippedItems: sortVariantRows(allSkipped),
+          totalRowsCopied: totalRows,
+          warning: variantWarning
+        };
+      } else if (hasUnsupported) {
+        variantCopy = {
+          copiedItems: [],
+          failedItems: [],
+          skippedItems: [],
+          totalRowsCopied: 0,
+          unsupported: true,
+          status: 'unsupported',
+          message: 'The SAP system lacks the required RFC functions for variant data.',
+          warning: variantWarning
+        };
+      } else if (hasNoSourceVariants) {
+        variantCopy = {
+          copiedItems: [],
+          failedItems: [],
+          skippedItems: [],
+          totalRowsCopied: 0,
+          status: 'no_source_variants',
+          message: 'Source BOM has no variant (size/colour deviation) rows.',
+          warning: null
+        };
+      }
+    } catch (varErr) {
+      variantWarning = {
+        code: 'VARIANT_COPY_FAILED',
+        message: `Variant copy encountered an error: ${varErr.message}`
+      };
+    }
+
+    clearHierarchyCache();
+
+    const sortedHierarchy = [...executionLog].sort((a, b) => (a.level ?? 0) - (b.level ?? 0));
+    const resolvedSrcAltPadded = String(srcAltRes.sourceAlternative || srcAlt || '1').trim().padStart(2, '0');
+
     return {
       success: rootResult ? (rootResult.status === 'COPIED') : true,
       bomNumber: rootResult?.bomNumber || '',
       alternativeBom: resolvedRootAlt,
+      source: {
+        material: formatMaterialNumber(cleanSrcMat).toUpperCase(),
+        plant: cleanSrcPlt,
+        usage: bomUsage,
+        bomUsage,
+        alternative: resolvedSrcAltPadded
+      },
+      target: {
+        material: formatMaterialNumber(cleanTgtMat).toUpperCase(),
+        plant: cleanTgtPlt,
+        usage: bomUsage,
+        bomUsage,
+        alternative: resolvedRootAlt
+      },
       hierarchical: true,
       totalLevels: hierarchyRes.totalLevels,
       totalBoms: hierarchyRes.totalBoms,
       bomsCreated: copiedCount,
       totalComponents,
       copiedCount,
-      hierarchy: executionLog,
+      hierarchy: sortedHierarchy,
       verification,
+      ...(variantCopy ? { variantCopy } : {}),
+      ...(variantWarning ? { variantWarning } : {}),
       message: `Full hierarchy copied & verified: created new Alternative ${resolvedRootAlt} for ${cleanTgtMat} (${copiedCount} BOM(s) created across ${hierarchyRes.totalLevels} level(s), all components 100% verified).`
     };
   } finally {
@@ -3534,7 +5463,7 @@ export async function rfcCopyBom(params = {}) {
     copyHierarchy = true
   } = params;
 
-  if (params.server && process.env.USE_MOCK_SAP !== 'true') {
+  if (params.server && !params.client && process.env.USE_MOCK_SAP !== 'true') {
     getRfcConnectionParams(params.server);
   }
 
@@ -3634,11 +5563,88 @@ export async function rfcCopyBom(params = {}) {
     };
   }
 
+  clearHierarchyCache();
+
+  const resolvedSrcAltPadded = String(srcAlt || '1').trim().padStart(2, '0');
+  const resolvedTgtMatUpper = formatMaterialNumber(cleanTgtMat).toUpperCase();
+  const resolvedSrcMatUpper = formatMaterialNumber(cleanSrcMat).toUpperCase();
+
   createResult.message = `BOM successfully copied from ${cleanSrcMat} (${cleanSrcPlt}, Alt ${srcAlt}) to ${cleanTgtMat} (${cleanTgtPlt}, Alt ${tgtAlt}) via RFC/BAPI (all ${compVerification.targetCount} components 100% verified).`;
   createResult.sourceComponentCount = sourceBom.componentCount;
   createResult.targetComponentCount = compVerification.targetCount;
+  createResult.totalComponents = compVerification.targetCount;
+  createResult.bomsCreated = 1;
+  createResult.totalBoms = 1;
+  createResult.totalLevels = 1;
   createResult.componentsVerified = true;
   createResult.alternativeBom = tgtAlt;
+  createResult.source = {
+    material: resolvedSrcMatUpper,
+    plant: cleanSrcPlt,
+    usage: bomUsage,
+    bomUsage,
+    alternative: resolvedSrcAltPadded
+  };
+  createResult.target = {
+    material: resolvedTgtMatUpper,
+    plant: cleanTgtPlt,
+    usage: bomUsage,
+    bomUsage,
+    alternative: tgtAlt
+  };
+  createResult.hierarchy = [
+    {
+      level: 0,
+      material: resolvedTgtMatUpper,
+      plant: cleanTgtPlt,
+      usage: bomUsage,
+      bomUsage,
+      alternative: tgtAlt,
+      bomNumber: createResult.bomNumber || '',
+      componentCount: compVerification.targetCount || sourceBom.componentCount || 0,
+      status: 'COPIED'
+    }
+  ];
+
+  // Copy variant data if source has variant rows and server supports variants
+  try {
+    const { copyBomVariants } = await import('./bomVariantService.js');
+    const rawTargetComps = compVerification.targetComponents || compVerification.actualComponents || sourceBom.components || [];
+    const normTargetComps = rawTargetComps.map((c) => ({
+      ...c,
+      item: c.item || c.posnr || c.POSNR || '',
+      posnr: c.posnr || c.item || c.POSNR || '',
+      component: c.component || c.idnrk || c.IDNRK || c.material || '',
+      idnrk: c.idnrk || c.component || c.IDNRK || c.material || '',
+      itemNode: c.itemNode || c.stlkn || c.STLKN || null,
+      stlkn: c.stlkn || c.itemNode || c.STLKN || null
+    }));
+    const varCopyResult = await copyBomVariants({
+      server: params.server || params,
+      sourceMaterial: cleanSrcMat,
+      sourcePlant: cleanSrcPlt,
+      sourceUsage: bomUsage,
+      sourceAlternative: srcAlt,
+      targetMaterial: cleanTgtMat,
+      targetPlant: cleanTgtPlt,
+      targetUsage: bomUsage,
+      targetAlternative: tgtAlt,
+      targetComponents: normTargetComps,
+      user: params.user
+    });
+    if (varCopyResult) {
+      createResult.variantCopy = varCopyResult;
+      if (varCopyResult.warning) {
+        createResult.variantWarning = varCopyResult.warning;
+      }
+    }
+  } catch (varErr) {
+    createResult.variantWarning = {
+      code: 'VARIANT_COPY_FAILED',
+      message: `Variant copy encountered an error: ${varErr.message}`
+    };
+  }
+
   return createResult;
 }
 
@@ -3718,7 +5724,7 @@ export async function rfcBatchValidateBoms(items = [], options = {}) {
           sourceUsage: srcUsage,
           sourceAlternative: srcAlt,
           client,
-          server: options.server
+          server: options.server || options
         });
         if (srcAltRes.sourceAlternative) {
           effectiveSrcAlt = srcAltRes.sourceAlternative;
@@ -3743,7 +5749,7 @@ export async function rfcBatchValidateBoms(items = [], options = {}) {
         targetAlternative: tgtAlt,
         allocatedAlternatives: allocatedList,
         client,
-        server: options.server
+        server: options.server || options
       });
 
       // Update allocated list for this target key to prevent file-internal collision
@@ -3939,7 +5945,7 @@ export async function rfcBatchCopyBoms(items = [], options = {}) {
         sourcePlant: srcPlant,
         sourceUsage: srcUsage,
         sourceAlternative: srcAlt,
-        server: options.server
+        server: options.server || options
       });
       if (srcAltRes.sourceAlternative) {
         effectiveSrcAlt = srcAltRes.sourceAlternative;
@@ -3957,7 +5963,7 @@ export async function rfcBatchCopyBoms(items = [], options = {}) {
       targetUsage: tgtUsage,
       targetAlternative: tgtAlt,
       allocatedAlternatives: allocatedList,
-      server: options.server
+      server: options.server || options
     });
 
     const resolvedNum = parseInt(tgtAltRes.targetAlternative, 10);
@@ -3984,18 +5990,26 @@ export async function rfcBatchCopyBoms(items = [], options = {}) {
         sourceAlternative: effectiveSrcAlt || '1',
         targetAlternative: resolvedTgtAlt,
         copyHierarchy,
-        server: options.server
+        server: options.server || options
       });
 
       if (copyRes.success) {
         rowResult.success = true;
         rowResult.bomNumber = copyRes.bomNumber || '';
+        rowResult.sourceUsage = copyRes.source?.usage || srcUsage;
+        rowResult.sourceAltBom = copyRes.source?.alternative || effectiveSrcAlt || rowResult.sourceAltBom || '01';
+        rowResult.targetUsage = copyRes.target?.usage || tgtUsage;
         rowResult.targetAltBom = copyRes.alternativeBom || resolvedTgtAlt;
         rowResult.message = copyRes.message || `Copied successfully (Alt ${copyRes.alternativeBom || resolvedTgtAlt})`;
         rowResult.sourceComponentCount = copyRes.sourceComponentCount || 0;
+        rowResult.componentCount = copyRes.totalComponents || copyRes.targetComponentCount || 0;
         rowResult.totalLevels = copyRes.totalLevels || 1;
-        rowResult.totalBoms = copyRes.totalBoms || 1;
+        rowResult.totalBoms = copyRes.bomsCreated || copyRes.totalBoms || 1;
+        rowResult.source = copyRes.source || null;
+        rowResult.target = copyRes.target || null;
         rowResult.hierarchy = copyRes.hierarchy || [];
+        if (copyRes.variantCopy) rowResult.variantCopy = copyRes.variantCopy;
+        if (copyRes.variantWarning) rowResult.variantWarning = copyRes.variantWarning;
       } else {
         rowResult.success = false;
         rowResult.message = copyRes.message || 'BOM Copy failed in SAP';
@@ -4039,6 +6053,7 @@ export function clearHierarchyCache() {
  * Guarantees strict cycle detection and bounded maximum depth.
  */
 export async function batchReadBomHierarchy(params = {}) {
+  assertResolvedServer(params, 'batchReadBomHierarchy', params.client);
   const {
     material,
     plant,
@@ -4078,6 +6093,7 @@ export async function batchReadBomHierarchy(params = {}) {
   const isMock = process.env.USE_MOCK_SAP === 'true';
   let mastRows = [];
   let itemsByStlnr = new Map();
+  let itemsByStlnrAlt = new Map();
   let descMap = new Map();
 
   const plantCacheKey = `${serverId}##${cleanPlt}##${cleanUsg}`;
@@ -4089,6 +6105,7 @@ export async function batchReadBomHierarchy(params = {}) {
   if (plantData) {
     mastRows = plantData.mastRows;
     itemsByStlnr = plantData.itemsByStlnr;
+    itemsByStlnrAlt = plantData.itemsByStlnrAlt || new Map();
     descMap = plantData.descMap;
   } else if (client) {
     // 1. Batched read: Table MAST for all BOM headers in plant/usage
@@ -4121,15 +6138,68 @@ export async function batchReadBomHierarchy(params = {}) {
       };
     });
 
-    // 2. Batched read: Table STPO for all BOM items
-    const allStlnrs = [...new Set(mastRows.map((r) => r.stlnr))].filter(Boolean);
-    if (allStlnrs.length > 0) {
-      const stlnrOptions = allStlnrs.map((id) => `STLNR = '${id}'`).join(' OR ');
-      const stpoRes = await client.call('RFC_READ_TABLE', {
-        QUERY_TABLE: 'STPO',
-        DELIMITER: '|',
-        OPTIONS: formatRfcTableOptions(`(${stlnrOptions}) AND STLTY = 'M' AND LKENZ = ''`),
-        FIELDS: [
+    // 2. Batched read: Table STPO for BOM items belonging to this copy / hierarchy
+    // Index mastRows by material
+    const mastByMat = new Map();
+    for (const row of mastRows) {
+      const m = row.matnr;
+      const cm = row.cleanMatnr;
+      if (!mastByMat.has(m)) mastByMat.set(m, []);
+      mastByMat.get(m).push(row);
+      if (cm && cm !== m) {
+        if (!mastByMat.has(cm)) mastByMat.set(cm, []);
+        mastByMat.get(cm).push(row);
+      }
+    }
+
+    const queriedStlnrs = new Set();
+    const CHUNK_SIZE = 50;
+
+    // Detect STLNRs shared across multiple alternatives in MAST so we only query STAS when needed
+    const stlnrAltCount = new Map();
+    for (const row of mastRows) {
+      if (!row.stlnr) continue;
+      stlnrAltCount.set(row.stlnr, (stlnrAltCount.get(row.stlnr) || 0) + 1);
+    }
+
+    const queryStpoChunked = async (stlnrsToQuery) => {
+      const needed = stlnrsToQuery.filter((id) => id && !queriedStlnrs.has(id));
+      if (needed.length === 0) return [];
+
+      const newlyFetchedComps = [];
+      for (let i = 0; i < needed.length; i += CHUNK_SIZE) {
+        const chunk = needed.slice(i, i + CHUNK_SIZE);
+        chunk.forEach((id) => queriedStlnrs.add(id));
+        const hasShared = chunk.some((id) => (stlnrAltCount.get(id) || 0) > 1);
+        const stlnrOptions = chunk.map((id) => `STLNR = '${id}'`).join(' OR ');
+
+        // When multiple alternatives share a STLNR, read STAS to filter active STLKN per STLAL
+        const activeNodesByStlnrAlt = new Map();
+        if (hasShared) {
+          try {
+            const stasRes = await client.call('RFC_READ_TABLE', {
+              QUERY_TABLE: 'STAS',
+              DELIMITER: '|',
+              OPTIONS: formatRfcTableOptions(`(${stlnrOptions}) AND STLTY = 'M' AND LKENZ = ''`),
+              FIELDS: [{ FIELDNAME: 'STLNR' }, { FIELDNAME: 'STLAL' }, { FIELDNAME: 'STLKN' }],
+              DATA: []
+            });
+            const stasFn = (stasRes?.FIELDS || []).map((f) => f.FIELDNAME.trim());
+            for (const sRow of stasRes?.DATA || []) {
+              const sParts = sRow.WA.split('|');
+              const sObj = {};
+              stasFn.forEach((fn, idx) => { sObj[fn] = sParts[idx]?.trim(); });
+              if (sObj.STLNR && sObj.STLKN) {
+                const sAlt = sObj.STLAL ? String(sObj.STLAL).padStart(2, '0') : '01';
+                const key = `${sObj.STLNR}##${sAlt}`;
+                if (!activeNodesByStlnrAlt.has(key)) activeNodesByStlnrAlt.set(key, new Set());
+                activeNodesByStlnrAlt.get(key).add(sObj.STLKN);
+              }
+            }
+          } catch {}
+        }
+
+        const stpoFields = [
           { FIELDNAME: 'STLNR' },
           { FIELDNAME: 'POSNR' },
           { FIELDNAME: 'POSTP' },
@@ -4137,50 +6207,141 @@ export async function batchReadBomHierarchy(params = {}) {
           { FIELDNAME: 'MENGE' },
           { FIELDNAME: 'MEINS' },
           { FIELDNAME: 'POTX1' },
-          { FIELDNAME: 'DATUV' }
-        ],
-        DATA: []
-      });
+          { FIELDNAME: 'DATUV' },
+          { FIELDNAME: 'STLKN' }
+        ];
 
-      const stpoFn = (stpoRes?.FIELDS || []).map((f) => f.FIELDNAME.trim());
-      for (const row of stpoRes?.DATA || []) {
-        const parts = row.WA.split('|');
-        const obj = {};
-        stpoFn.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
-        const stlnr = obj.STLNR;
-        if (!itemsByStlnr.has(stlnr)) itemsByStlnr.set(stlnr, []);
-        itemsByStlnr.get(stlnr).push({
-          item: obj.POSNR || '0010',
-          itemCategory: obj.POSTP || 'L',
-          component: obj.IDNRK || '',
-          quantity: parseFloat(obj.MENGE) || 1,
-          unit: obj.MEINS || 'EA',
-          description: obj.POTX1 || '',
-          validFrom: obj.DATUV || ''
+        const stpoRes = await client.call('RFC_READ_TABLE', {
+          QUERY_TABLE: 'STPO',
+          DELIMITER: '|',
+          OPTIONS: formatRfcTableOptions(`(${stlnrOptions}) AND STLTY = 'M' AND LKENZ = ''`),
+          FIELDS: stpoFields,
+          DATA: []
         });
+
+        const stpoFn = (stpoRes?.FIELDS || []).map((f) => f.FIELDNAME.trim());
+        for (const row of stpoRes?.DATA || []) {
+          const parts = row.WA.split('|');
+          const obj = {};
+          stpoFn.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
+          const stlnr = obj.STLNR;
+          if (!itemsByStlnr.has(stlnr)) itemsByStlnr.set(stlnr, []);
+          let rawMenge = obj.MENGE !== undefined && obj.MENGE !== null ? String(obj.MENGE).trim() : '';
+          if (/^[^-].*-$/.test(rawMenge)) rawMenge = `-${rawMenge.slice(0, -1).trim()}`;
+          const parsedMenge = rawMenge !== '' ? parseFloat(rawMenge) : null;
+          const validMenge = parsedMenge !== null && !isNaN(parsedMenge) ? parsedMenge : null;
+          const validUnit = obj.MEINS && String(obj.MEINS).trim() !== '' ? String(obj.MEINS).trim().toUpperCase() : null;
+          const validPosnr = obj.POSNR && String(obj.POSNR).trim() !== '' ? String(obj.POSNR).trim() : null;
+
+          const compObj = {
+            item: validPosnr,
+            itemNode: obj.STLKN || null,
+            itemCategory: obj.POSTP || null,
+            component: obj.IDNRK || '',
+            quantity: validMenge,
+            unit: validUnit,
+            description: obj.POTX1 || '',
+            validFrom: obj.DATUV || ''
+          };
+          itemsByStlnr.get(stlnr).push(compObj);
+
+          if (hasShared && obj.STLKN) {
+            for (const [key, nodeSet] of activeNodesByStlnrAlt.entries()) {
+              if (key.startsWith(`${stlnr}##`) && nodeSet.has(obj.STLKN)) {
+                if (!itemsByStlnrAlt.has(key)) itemsByStlnrAlt.set(key, []);
+                itemsByStlnrAlt.get(key).push(compObj);
+              }
+            }
+          }
+          newlyFetchedComps.push(compObj);
+        }
+      }
+      return newlyFetchedComps;
+    };
+
+    // Determine starting STLNRs that belong to this copy
+    let targetStlnrs = Array.isArray(params.relevantStlnrs) ? [...new Set(params.relevantStlnrs)] : [];
+
+    if (targetStlnrs.length === 0) {
+      // Find the root BOM header in mastRows
+      const rootCandidates = mastByMat.get(cleanMat) || mastByMat.get(formatMaterialNumber(cleanMat)) || [];
+      let rootHdr = null;
+      if (cleanAlt) {
+        const padAlt = String(cleanAlt).padStart(2, '0');
+        rootHdr = rootCandidates.find(
+          (h) => h.stlal === padAlt || parseInt(h.stlal, 10) === parseInt(cleanAlt, 10) || h.stlal === cleanAlt
+        );
+      }
+      if (!rootHdr && rootCandidates.length > 0) {
+        rootHdr = rootCandidates[0];
+      }
+      if (rootHdr?.stlnr) {
+        targetStlnrs = [rootHdr.stlnr];
       }
     }
 
-    // 3. Batched read: Table MAKT for descriptions
+    // Traverse levels to query only STLNRs that belong to this copy / hierarchy
+    let currentLevelStlnrs = targetStlnrs;
+    let currentDepth = 0;
+    while (currentLevelStlnrs.length > 0 && currentDepth <= maxDepth) {
+      const comps = await queryStpoChunked(currentLevelStlnrs);
+      currentDepth++;
+
+      // If caller explicitly provided relevantStlnrs (e.g. in test), all were queried in chunks above
+      if (Array.isArray(params.relevantStlnrs) && params.relevantStlnrs.length > 0) {
+        break;
+      }
+
+      // Discover sub-assemblies among the components
+      const nextLevelStlnrs = [];
+      for (const comp of comps) {
+        const compMat = comp.component;
+        const candidates = mastByMat.get(compMat) || mastByMat.get(formatMaterialNumber(compMat)) || [];
+        for (const cand of candidates) {
+          if (cand.stlnr && !queriedStlnrs.has(cand.stlnr)) {
+            if (!itemsByStlnr.has(cand.stlnr)) {
+              nextLevelStlnrs.push(cand.stlnr);
+            }
+          }
+        }
+      }
+      currentLevelStlnrs = [...new Set(nextLevelStlnrs)];
+    }
+
+    // 3. Batched read: Table MAKT for descriptions of materials in this hierarchy only (never full MAKT table)
     try {
-      const maktRes = await client.call('RFC_READ_TABLE', {
-        QUERY_TABLE: 'MAKT',
-        DELIMITER: '|',
-        OPTIONS: [{ TEXT: `SPRAS = 'E'` }],
-        FIELDS: [
-          { FIELDNAME: 'MATNR' },
-          { FIELDNAME: 'MAKTX' }
-        ],
-        DATA: []
-      });
-      const maktFn = (maktRes?.FIELDS || []).map((f) => f.FIELDNAME.trim());
-      for (const row of maktRes?.DATA || []) {
-        const parts = row.WA.split('|');
-        const obj = {};
-        maktFn.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
-        if (obj.MATNR && obj.MAKTX) {
-          descMap.set(obj.MATNR.trim().toUpperCase(), obj.MAKTX.trim());
-          descMap.set(formatMaterialNumber(obj.MATNR), obj.MAKTX.trim());
+      const maktMats = new Set([toSapMatnr(cleanMat)]);
+      for (const stlnr of queriedStlnrs) {
+        const mr = mastRows.find((r) => r.stlnr === stlnr);
+        if (mr?.matnr) maktMats.add(toSapMatnr(mr.matnr));
+        for (const c of itemsByStlnr.get(stlnr) || []) {
+          if (c.component) maktMats.add(toSapMatnr(c.component));
+        }
+      }
+      const uniqueMaktList = [...maktMats].filter(Boolean);
+      const MAKT_CHUNK_SIZE = 50;
+      for (let i = 0; i < uniqueMaktList.length; i += MAKT_CHUNK_SIZE) {
+        const chunk = uniqueMaktList.slice(i, i + MAKT_CHUNK_SIZE);
+        const orExpr = chunk.map((m) => `MATNR = '${m}'`).join(' OR ');
+        const maktRes = await client.call('RFC_READ_TABLE', {
+          QUERY_TABLE: 'MAKT',
+          DELIMITER: '|',
+          OPTIONS: formatRfcTableOptions(`(${orExpr}) AND SPRAS = 'E'`),
+          FIELDS: [
+            { FIELDNAME: 'MATNR' },
+            { FIELDNAME: 'MAKTX' }
+          ],
+          DATA: []
+        });
+        const maktFn = (maktRes?.FIELDS || []).map((f) => f.FIELDNAME.trim());
+        for (const row of maktRes?.DATA || []) {
+          const parts = row.WA.split('|');
+          const obj = {};
+          maktFn.forEach((fn, idx) => { obj[fn] = parts[idx]?.trim(); });
+          if (obj.MATNR && obj.MAKTX) {
+            descMap.set(obj.MATNR.trim().toUpperCase(), obj.MAKTX.trim());
+            descMap.set(formatMaterialNumber(obj.MATNR), obj.MAKTX.trim());
+          }
         }
       }
     } catch {}
@@ -4189,6 +6350,7 @@ export async function batchReadBomHierarchy(params = {}) {
       serverIsolatedPlantDataCache.set(plantCacheKey, {
         mastRows,
         itemsByStlnr,
+        itemsByStlnrAlt,
         descMap,
         cachedAt: Date.now()
       });
@@ -4218,6 +6380,7 @@ export async function batchReadBomHierarchy(params = {}) {
         const cMat = String(c.component || c.material || '').trim().toUpperCase();
         itemsByStlnr.get(bStlnr).push({
           item: c.item || c.itemNo || '0010',
+          itemNode: c.itemNode || c.stlkn || null,
           itemCategory: c.itemCategory || 'L',
           component: cMat,
           quantity: c.quantity !== undefined ? parseFloat(c.quantity) : 1,
@@ -4237,7 +6400,7 @@ export async function batchReadBomHierarchy(params = {}) {
     }
   }
 
-  // Index headers by material
+  // Index headers by material, sorted deterministically by alternative number ascending
   const headersByMat = new Map();
   for (const h of mastRows) {
     const m = h.matnr;
@@ -4248,6 +6411,9 @@ export async function batchReadBomHierarchy(params = {}) {
       if (!headersByMat.has(cleanM)) headersByMat.set(cleanM, []);
       headersByMat.get(cleanM).push(h);
     }
+  }
+  for (const list of headersByMat.values()) {
+    list.sort((a, b) => (parseInt(a.stlal, 10) || 0) - (parseInt(b.stlal, 10) || 0));
   }
 
   // Find root BOM
@@ -4292,7 +6458,7 @@ export async function batchReadBomHierarchy(params = {}) {
   const visitedBranches = new Set();
   let maxLevelSeen = 1;
 
-  function assembleNode(parentMat, parentStlnr, level, ancestorPath) {
+  function assembleNode(parentMat, parentStlnr, level, ancestorPath, parentAlt = '01') {
     if (level > maxDepth) {
       const err = new Error(`Verification exceeded maximum hierarchy depth limit of ${maxDepth} at ${parentMat}. Potential infinite loop.`);
       err.code = 'MAX_DEPTH_EXCEEDED';
@@ -4300,7 +6466,9 @@ export async function batchReadBomHierarchy(params = {}) {
     }
     maxLevelSeen = Math.max(maxLevelSeen, level);
 
-    const comps = itemsByStlnr.get(parentStlnr) || [];
+    const paddedAlt = parentAlt ? String(parentAlt).padStart(2, '0') : '01';
+    const rawComps = itemsByStlnrAlt.get(`${parentStlnr}##${paddedAlt}`) || itemsByStlnr.get(parentStlnr) || [];
+    const comps = sortBomComponents(rawComps);
     for (let idx = 0; idx < comps.length; idx++) {
       const c = comps[idx];
       const compMat = String(c.component || '').trim().toUpperCase();
@@ -4316,6 +6484,7 @@ export async function batchReadBomHierarchy(params = {}) {
         level,
         item: c.item || String((idx + 1) * 10).padStart(4, '0'),
         itemNo: parseInt(c.item, 10) || (idx + 1) * 10,
+        itemNode: c.itemNode || null,
         component: formatMaterialNumber(compMat),
         rawComponent: compMat,
         material: formatMaterialNumber(compMat),
@@ -4343,13 +6512,13 @@ export async function batchReadBomHierarchy(params = {}) {
         const branchKey = `${parentMat}->${compMat}`;
         if (!visitedBranches.has(branchKey)) {
           visitedBranches.add(branchKey);
-          assembleNode(compMat, subHeader.stlnr, level + 1, [...ancestorPath, compMat]);
+          assembleNode(compMat, subHeader.stlnr, level + 1, [...ancestorPath, compMat], subHeader.stlal);
         }
       }
     }
   }
 
-  assembleNode(cleanMat, rootHeader.stlnr, 1, [cleanMat]);
+  assembleNode(cleanMat, rootHeader.stlnr, 1, [cleanMat], resolvedRootAlt);
 
   const result = {
     success: true,
@@ -4406,7 +6575,7 @@ export async function verifyCopiedBomHierarchy(params = {}) {
     server = null,
     client = null,
     maxDepth = 15,
-    timeoutMs = 60000
+    timeoutMs = 120000
   } = params;
 
   if (!targetMaterial || !targetPlant) {
@@ -4423,7 +6592,8 @@ export async function verifyCopiedBomHierarchy(params = {}) {
     return await pool.run(RFC_PRIORITY.INTERACTIVE, userId, async (pooledClient) => {
       return verifyCopiedBomHierarchy({
         ...params,
-        client: pooledClient
+        client: pooledClient,
+        useCache: params.useCache !== undefined ? Boolean(params.useCache) : false
       });
     }, { timeoutMs });
   }
@@ -4444,6 +6614,7 @@ export async function verifyCopiedBomHierarchy(params = {}) {
     // 1. Read Target Hierarchy back from SAP in fast batched reads
     let targetTree;
     try {
+      const shouldCache = params.useCache !== undefined ? Boolean(params.useCache) : Boolean(params.client);
       targetTree = await batchReadBomHierarchy({
         material: cleanTgtMat,
         plant: cleanTgtPlt,
@@ -4452,9 +6623,11 @@ export async function verifyCopiedBomHierarchy(params = {}) {
         server,
         client: rfc,
         maxDepth,
-        useCache: false
+        useCache: shouldCache,
+        relevantStlnrs: params.relevantStlnrs || params.targetStlnrs
       });
     } catch (targetErr) {
+      console.error(`[verifyCopiedBomHierarchy] Target read failed for ${cleanTgtMat}/${cleanTgtPlt}/${cleanTgtAlt}:`, targetErr?.message || targetErr);
       return {
         success: false,
         status: 'FAILED',
@@ -4478,10 +6651,12 @@ export async function verifyCopiedBomHierarchy(params = {}) {
     }
 
     if (!targetTree || !targetTree.success || !targetTree.bomExists) {
+      const failMsg = targetTree?.message || `Target BOM not found for ${cleanTgtMat} in plant ${cleanTgtPlt} (Alt ${cleanTgtAlt})`;
+      console.error(`[verifyCopiedBomHierarchy] Target BOM missing for ${cleanTgtMat}/${cleanTgtPlt}/${cleanTgtAlt}: ${failMsg}`);
       return {
         success: false,
         status: 'FAILED',
-        message: targetTree?.message || `Target BOM not found for ${cleanTgtMat} in plant ${cleanTgtPlt} (Alt ${cleanTgtAlt})`,
+        message: failMsg,
         bomsCreated: 0,
         totalComponents: 0,
         totalLevels: 0,
@@ -4501,7 +6676,14 @@ export async function verifyCopiedBomHierarchy(params = {}) {
 
     // 2. Read Source Hierarchy from SAP for strict verification
     let sourceTree = null;
-    if (cleanSrcMat && cleanSrcPlt) {
+    const isSameBom = cleanSrcMat === cleanTgtMat &&
+      cleanSrcPlt === cleanTgtPlt &&
+      cleanSrcUsg === cleanTgtUsg &&
+      cleanSrcAlt.padStart(2, '0') === cleanTgtAlt.padStart(2, '0');
+
+    if (isSameBom) {
+      sourceTree = targetTree;
+    } else if (cleanSrcMat && cleanSrcPlt) {
       try {
         sourceTree = await batchReadBomHierarchy({
           material: cleanSrcMat,
@@ -4511,9 +6693,11 @@ export async function verifyCopiedBomHierarchy(params = {}) {
           server,
           client: rfc,
           maxDepth,
-          useCache: false
+          useCache: true,
+          relevantStlnrs: params.sourceRelevantStlnrs
         });
       } catch (sourceErr) {
+        console.error(`[verifyCopiedBomHierarchy] Source read failed for ${cleanSrcMat}/${cleanSrcPlt}/${cleanSrcAlt}:`, sourceErr?.message || sourceErr);
         return {
           success: false,
           status: 'FAILED',
@@ -4736,6 +6920,10 @@ export default {
   rfcExplodeBomHierarchy,
   rfcValidateSourceBom,
   rfcCreateBom,
+  rfcChangeBom,
+  classifyChangeItems,
+  checkChangeBomGuards,
+  getBomChangeFunctionName,
   rfcSimulateCopyBom,
   isSubAssemblyBomExistingInTarget,
   rfcDeleteBom,
@@ -4751,6 +6939,9 @@ export default {
   repairHierarchyBottomUp,
   rfcBatchValidateBoms,
   rfcBatchCopyBoms,
+  rfcGetBomAlternatives,
+  clearBomAlternativesCache,
+  getAlternativesCacheKey,
   rfcGetBomDisplayData,
   verifyCopiedBomHierarchy,
   toSapMatnr,

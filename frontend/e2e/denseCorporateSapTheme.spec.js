@@ -164,12 +164,12 @@ test.describe('Dense Corporate SAP Business Application Theme Verification', () 
     const viewport = page.viewportSize();
     const vpSuffix = `${viewport.width}x${viewport.height}`;
 
-    // 1. Home (Restored standalone hero, excluded from shared fiori-ph PageHeader band)
+    // 1. Home (module launchpad header, excluded from shared fiori-ph PageHeader band)
     await page.goto('/home', { waitUntil: 'networkidle' });
-    await expect(page.locator('.rx-home-hero')).toBeVisible();
+    await expect(page.locator('.rx-home-header')).toBeVisible();
     await expect(page.locator('.fiori-ph')).toHaveCount(0); // Excluded from shared fiori-ph band (no double layer)
-    await expect(page.locator('.rx-welcome-title')).toContainText('Welcome back');
-    await expect(page.locator('.rx-hero-status-pill')).toContainText('Online');
+    await expect(page.locator('.rx-home-title')).toContainText('Welcome back');
+    await expect(page.locator('.rx-home-server-card')).toContainText('Connected');
     
     // Verify no horizontal overflow on Home
     const homeOverflow = await page.evaluate(() => {

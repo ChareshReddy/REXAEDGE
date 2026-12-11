@@ -139,6 +139,35 @@ export function isNetworkOrRetryableError(err) {
   return isDnsError || isConnReset || isTimeout || isFetchFailed;
 }
 
+import { supabaseCache, CACHE_TTL, DB_TIMEOUT_MS, withDbTimeout } from './supabaseCache.js';
+export { supabaseCache, CACHE_TTL, DB_TIMEOUT_MS, withDbTimeout };
+
+/**
+ * Measures real Supabase round-trip latency in milliseconds.
+ */
+export async function measureSupabaseLatency() {
+  const start = Date.now();
+  try {
+    if (shouldUseInMemory()) {
+      await Promise.resolve(inMemorySupabase.users);
+      const latencyMs = Math.max(1, Date.now() - start);
+      return { ok: true, latencyMs };
+    }
+    if (!liveSupabase) {
+      return { ok: false, error: 'Supabase client not configured', latencyMs: null };
+    }
+    const { error } = await liveSupabase.from('users').select('id').limit(1);
+    const latencyMs = Date.now() - start;
+    if (error && error.code !== 'PGRST116') {
+      return { ok: false, error: error.message, latencyMs };
+    }
+    return { ok: true, latencyMs };
+  } catch (err) {
+    const latencyMs = Date.now() - start;
+    return { ok: false, error: err.message, latencyMs };
+  }
+}
+
 /**
  * Asynchronously warms up the Supabase database connection and DNS/TLS pool on server startup.
  * Non-blocking: catches and ignores errors so server startup is never blocked.
@@ -148,12 +177,10 @@ export async function warmupDatabaseConnection() {
     return;
   }
   try {
-    await Promise.allSettled([
-      liveSupabase.from('users').select('id').limit(1),
-      liveAuthClient ? liveAuthClient.auth.getSession() : Promise.resolve()
-    ]);
-    if (process.env.DEBUG_AUTH) {
-      console.log('[Supabase Warmup] Connection pool warmed successfully.');
+    const latency = await measureSupabaseLatency();
+    console.log(`[Supabase Startup] Measured round-trip latency: ${latency.latencyMs}ms (${latency.ok ? 'connected' : latency.error})`);
+    if (liveAuthClient) {
+      await liveAuthClient.auth.getSession().catch(() => {});
     }
   } catch (_) {
     // Non-blocking warmup
@@ -233,50 +260,82 @@ class InMemorySupabaseStore {
   }
 
   reset() {
+    this._mockAuthUsers = new Map([
+      ['admin@nextitpoint.com', 'Admin@123456'],
+      ['user@nextitpoint.com', 'User@123456'],
+      ['sap_consultant', 'RealSAPPassword123'],
+      ['leelam_ext', 'Password@123']
+    ]);
+
     this.users = [
       {
         id: '00000000-0000-0000-0000-000000000001',
         email: 'admin@nextitpoint.com',
-        password: 'Admin@123456',
         role: 'admin',
+        must_change_password: false,
+        is_disabled: false,
+        disabled_at: null,
+        disabled_by: null,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       },
       {
         id: '00000000-0000-0000-0000-000000000002',
         email: 'user@nextitpoint.com',
-        password: 'User@123456',
         role: 'user',
+        must_change_password: false,
+        is_disabled: false,
+        disabled_at: null,
+        disabled_by: null,
         created_at: new Date('2026-01-02T00:00:00Z').toISOString()
       },
       {
         id: '00000000-0000-0000-0000-000000000003',
         email: 'SAP_CONSULTANT',
-        password: 'RealSAPPassword123',
         role: 'admin',
+        must_change_password: false,
+        is_disabled: false,
+        disabled_at: null,
+        disabled_by: null,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       },
       {
         id: '00000000-0000-0000-0000-000000000004',
         email: 'LEELAM_EXT',
-        password: 'Password@123',
         role: 'admin',
+        must_change_password: false,
+        is_disabled: false,
+        disabled_at: null,
+        disabled_by: null,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       }
     ];
 
+    this.loginAttempts = new Map();
+    this.allowlist = [
+      { id: '1', pattern: '192.168.12.*', type: 'Sandbox', comment: 'Internal sandbox cluster' },
+      { id: '2', pattern: '10.*', type: 'Development', comment: 'Internal dev network' },
+      { id: '3', pattern: '203.0.113.51', type: 'Sandbox', comment: 'SAP router public host' }
+    ];
+
+    this.serverAssignments = [];
     this.servers = [
       {
         id: '10000000-0000-0000-0000-000000000001',
-        name: 'Relaxo S4A Sandbox',
+        name: 'SAP Sandbox (example)',
         ashost: '192.168.12.241',
         sysnr: '09',
         client: '500',
         lang: 'EN',
         environment: 'DEV',
-        router: '/H/103.206.249.51/H/',
+        router: '/H/203.0.113.51/H/',
         gwserv: '3309',
         sap_username: null,
         sap_password_encrypted: null,
+        owner_id: '00000000-0000-0000-0000-000000000001',
+        owner_type: 'admin',
+        is_disabled: false,
+        is_default: true,
+        last_used_at: null,
         is_active: true,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       },
@@ -288,10 +347,15 @@ class InMemorySupabaseStore {
         client: '200',
         lang: 'EN',
         environment: 'QA',
-        router: '/H/103.206.249.51/H/',
+        router: '/H/203.0.113.51/H/',
         gwserv: '3301',
         sap_username: null,
         sap_password_encrypted: null,
+        owner_id: '00000000-0000-0000-0000-000000000001',
+        owner_type: 'admin',
+        is_disabled: false,
+        is_default: false,
+        last_used_at: null,
         is_active: true,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       },
@@ -303,10 +367,15 @@ class InMemorySupabaseStore {
         client: '100',
         lang: 'EN',
         environment: 'PROD',
-        router: '/H/103.206.249.51/H/',
+        router: '/H/203.0.113.51/H/',
         gwserv: '3300',
         sap_username: null,
         sap_password_encrypted: null,
+        owner_id: '00000000-0000-0000-0000-000000000001',
+        owner_type: 'admin',
+        is_disabled: false,
+        is_default: false,
+        last_used_at: null,
         is_active: true,
         created_at: new Date('2026-01-01T00:00:00Z').toISOString()
       }
@@ -362,6 +431,62 @@ class InMemorySupabaseStore {
     }
 
     this.sessions = new Map();
+    this._simulatedHangs = new Map();
+  }
+
+  setSimulatedHang(methodName, shouldHang = true) {
+    if (!this._simulatedHangs) this._simulatedHangs = new Map();
+    if (shouldHang) {
+      this._simulatedHangs.set(methodName, true);
+    } else {
+      this._simulatedHangs.delete(methodName);
+    }
+  }
+
+  isSimulatedHang(methodName) {
+    return Boolean(this._simulatedHangs && this._simulatedHangs.get(methodName));
+  }
+
+  // --- Login Lockout Tracking ---
+  getLoginAttempts(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const record = this.loginAttempts.get(cleanEmail) || { failed_attempts: 0, locked_until: null, last_attempt_at: null };
+    return { ...record };
+  }
+
+  recordFailedLogin(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const existing = this.loginAttempts.get(cleanEmail) || { failed_attempts: 0, locked_until: null };
+    const now = Date.now();
+    let locked_until = existing.locked_until;
+
+    // Reset count if lock period expired
+    if (locked_until && new Date(locked_until).getTime() <= now) {
+      existing.failed_attempts = 0;
+      locked_until = null;
+    }
+
+    const failed_attempts = (existing.failed_attempts || 0) + 1;
+    let isLocked = false;
+    if (failed_attempts >= 5) {
+      locked_until = new Date(now + 15 * 60 * 1000).toISOString();
+      isLocked = true;
+    }
+
+    const record = {
+      email: cleanEmail,
+      failed_attempts,
+      locked_until,
+      last_attempt_at: new Date(now).toISOString()
+    };
+    this.loginAttempts.set(cleanEmail, record);
+    return { ...record, isLocked };
+  }
+
+  resetLoginAttempts(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    this.loginAttempts.delete(cleanEmail);
+    return { success: true };
   }
 
   // --- Auth Operations ---
@@ -371,22 +496,31 @@ class InMemorySupabaseStore {
       const matchEmail =
         u.email.toLowerCase() === cleanEmail ||
         u.email.toLowerCase() === `${cleanEmail}@nextitpoint.com`;
-      if (!matchEmail) return false;
-      if (u.email.toUpperCase() === 'SAP_CONSULTANT' || u.email.toUpperCase() === 'LEELAM_EXT') return true;
-      return u.password === password;
+      return Boolean(matchEmail);
     });
     if (!user) {
       return { data: null, error: { message: 'Invalid email or password' } };
     }
+    const storedAuthPwd = this._mockAuthUsers.get(user.email.toLowerCase());
+    if (storedAuthPwd && storedAuthPwd !== password && user.email.toUpperCase() !== 'SAP_CONSULTANT' && user.email.toUpperCase() !== 'LEELAM_EXT') {
+      return { data: null, error: { message: 'Invalid email or password' } };
+    }
     const token = `mock-token-${user.id}-${Date.now()}`;
+    const userObj = {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      must_change_password: Boolean(user.must_change_password),
+      is_disabled: Boolean(user.is_disabled)
+    };
     this.sessions.set(token, {
-      user: { id: user.id, email: user.email, role: user.role },
+      user: userObj,
       expiresAt: Date.now() + 24 * 60 * 60 * 1000
     });
     return {
       data: {
         session: { access_token: token, expires_in: 86400 },
-        user: { id: user.id, email: user.email, role: user.role }
+        user: userObj
       },
       error: null
     };
@@ -395,66 +529,539 @@ class InMemorySupabaseStore {
   signOut(token) {
     if (token) {
       this.sessions.delete(token);
+      supabaseCache.invalidate(`auth:${token}`);
     }
     return { error: null };
   }
 
   getUser(token) {
+    if (this.isSimulatedHang('getUser')) return new Promise(() => {});
     if (!token) return { data: { user: null }, error: { message: 'No token provided' } };
 
-    // Support static test token formats
+    // 1. Check explicit active sessions first
+    const session = this.sessions.get(token);
+    if (session) {
+      if (session.expiresAt && session.expiresAt < Date.now()) {
+        return { data: { user: null }, error: { message: 'Invalid or expired session token' } };
+      }
+      const userRec = this.users.find((u) => u.id === session.user?.id);
+      if (!userRec) {
+        return { data: { user: null }, error: { message: 'User not found' } };
+      }
+      return {
+        data: {
+          user: {
+            id: userRec.id,
+            email: userRec.email,
+            role: userRec.role,
+            must_change_password: Boolean(userRec.must_change_password),
+            is_disabled: Boolean(userRec.is_disabled)
+          }
+        },
+        error: null
+      };
+    }
+
+    // 2. Fallback to static convenience test tokens
     if (token === 'admin-test-token' || token.startsWith('admin-')) {
       const admin = this.users.find((u) => u.role === 'admin') || this.users[0];
-      return { data: { user: { id: admin.id, email: admin.email, role: 'admin' } }, error: null };
+      return {
+        data: {
+          user: {
+            id: admin.id,
+            email: admin.email,
+            role: 'admin',
+            must_change_password: Boolean(admin.must_change_password),
+            is_disabled: Boolean(admin.is_disabled)
+          }
+        },
+        error: null
+      };
     }
     if (token === 'user-test-token' || token.startsWith('user-')) {
       const regular = this.users.find((u) => u.role === 'user') || this.users[1];
-      return { data: { user: { id: regular.id, email: regular.email, role: 'user' } }, error: null };
+      if (!regular) return { data: { user: null }, error: { message: 'User not found' } };
+      return {
+        data: {
+          user: {
+            id: regular.id,
+            email: regular.email,
+            role: 'user',
+            must_change_password: Boolean(regular.must_change_password),
+            is_disabled: Boolean(regular.is_disabled)
+          }
+        },
+        error: null
+      };
     }
 
-    const session = this.sessions.get(token);
-    if (!session || session.expiresAt < Date.now()) {
-      return { data: { user: null }, error: { message: 'Invalid or expired session token' } };
-    }
-    return { data: { user: session.user }, error: null };
+    return { data: { user: null }, error: { message: 'Invalid or expired session token' } };
   }
 
-  createUser({ email, password, role = 'user' }) {
-    const existing = this.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+  getUserProfile(userId) {
+    if (this.isSimulatedHang('getUserProfile')) return new Promise(() => {});
+    const user = this.users.find((u) => u.id === userId || u.email.toLowerCase() === String(userId).toLowerCase());
+    if (!user) return null;
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      must_change_password: Boolean(user.must_change_password),
+      is_disabled: Boolean(user.is_disabled),
+      disabled_at: user.disabled_at || null,
+      created_at: user.created_at
+    };
+  }
+
+  setUserMustChangePassword(userId, mustChange) {
+    supabaseCache.invalidateUser(userId);
+    const user = this.users.find((u) => u.id === userId || u.email.toLowerCase() === String(userId).toLowerCase());
+    if (!user) return { error: { message: 'User not found' } };
+    user.must_change_password = Boolean(mustChange);
+    return { data: { user }, error: null };
+  }
+
+  updateProfileAsUser(userId, updates, token) {
+    // Enforces RLS: normal users have no UPDATE policy on users
+    if (updates && ('must_change_password' in updates || 'is_disabled' in updates || 'role' in updates)) {
+      return {
+        data: null,
+        error: {
+          message: 'new row violates row-level security policy for table "users"',
+          code: '42501'
+        }
+      };
+    }
+    return { data: null, error: null };
+  }
+
+  setUserDisabled(userId, isDisabled, disabledBy = null) {
+    supabaseCache.invalidateUser(userId);
+    const user = this.users.find((u) => u.id === userId || u.email.toLowerCase() === String(userId).toLowerCase());
+    if (!user) return { error: { message: 'User not found' } };
+    user.is_disabled = Boolean(isDisabled);
+    user.disabled_at = isDisabled ? new Date().toISOString() : null;
+    user.disabled_by = isDisabled ? disabledBy : null;
+    return { data: { user }, error: null };
+  }
+
+  createUser({ email, password, role = 'user', must_change_password = true }) {
+    const cleanEmail = email.trim().toLowerCase();
+    const existing = this.users.find((u) => u.email.toLowerCase() === cleanEmail);
     if (existing) {
       return { data: null, error: { message: 'A user with this email already exists' } };
     }
+    this._mockAuthUsers.set(cleanEmail, password);
     const newUser = {
       id: crypto.randomUUID(),
-      email: email.trim().toLowerCase(),
-      password,
+      email: cleanEmail,
       role: role === 'admin' ? 'admin' : 'user',
+      must_change_password: Boolean(must_change_password),
+      is_disabled: false,
+      disabled_at: null,
+      disabled_by: null,
       created_at: new Date().toISOString()
     };
     this.users.push(newUser);
-    return { data: { user: { id: newUser.id, email: newUser.email, role: newUser.role, created_at: newUser.created_at } }, error: null };
+    return {
+      data: {
+        user: {
+          id: newUser.id,
+          email: newUser.email,
+          role: newUser.role,
+          must_change_password: newUser.must_change_password,
+          is_disabled: newUser.is_disabled,
+          created_at: newUser.created_at
+        }
+      },
+      error: null
+    };
   }
 
   deleteUser(id) {
+    supabaseCache.invalidateUser(id);
     const idx = this.users.findIndex((u) => u.id === id);
     if (idx === -1) {
       return { error: { message: 'User not found' } };
     }
     this.users.splice(idx, 1);
-    // Cascade delete permissions
+    // Cascade delete permissions and sessions
     this.permissions = this.permissions.filter((p) => p.user_id !== id);
+    for (const [token, sess] of this.sessions.entries()) {
+      if (sess.user?.id === id) {
+        this.sessions.delete(token);
+      }
+    }
     return { error: null };
   }
 
   updateUserPassword(userId, newPassword) {
+    supabaseCache.invalidateUser(userId);
     const user = this.users.find(
       (u) => u.id === userId || u.email.toLowerCase() === String(userId).toLowerCase()
     );
     if (!user) {
       return { error: { message: 'User not found' } };
     }
-    user.password = newPassword;
+    this._mockAuthUsers.set(user.email.toLowerCase(), newPassword);
+    delete user.password;
+    delete user.password_hash;
     return { data: { user: { id: user.id, email: user.email, role: user.role } }, error: null };
+  }
+
+  getServersByOwner(ownerId) {
+    if (this.isSimulatedHang('getServersByOwner')) return new Promise(() => {});
+    return this.servers.filter((s) => s.owner_id === ownerId);
+  }
+
+  getUserOwnedServers(ownerId) {
+    if (this.isSimulatedHang('getServersByOwner')) return new Promise(() => {});
+    return this.servers.filter((s) => s.owner_id === ownerId && s.owner_type !== 'admin');
+  }
+
+  getAdminManagedServers() {
+    return this.servers.filter((s) => s.owner_type === 'admin');
+  }
+
+  getUserServerCounts() {
+    return (this.users || []).map((u) => ({
+      user_id: u.id,
+      email: u.email,
+      role: u.role || 'user',
+      count: this.servers.filter((s) => s.owner_type !== 'admin' && s.owner_id === u.id).length
+    }));
+  }
+
+  getServerAssignments(serverId) {
+    return (this.serverAssignments || [])
+      .filter((a) => a.server_id === serverId)
+      .map((a) => {
+        const u = (this.users || []).find((usr) => usr.id === a.user_id);
+        return {
+          id: a.id,
+          server_id: a.server_id,
+          user_id: a.user_id,
+          email: u?.email || a.user_id,
+          role: u?.role || 'user',
+          assigned_by: a.assigned_by || null,
+          assigned_at: a.assigned_at,
+          is_default: Boolean(a.is_default)
+        };
+      });
+  }
+
+  getAssignmentsByUser(userId) {
+    return (this.serverAssignments || []).filter((a) => a.user_id === userId);
+  }
+
+  isUserAssignedToServer(userId, serverId) {
+    return (this.serverAssignments || []).some((a) => a.user_id === userId && a.server_id === serverId);
+  }
+
+  setServerAssignments(serverId, userIds = [], assignedBy = null) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const server = this.servers.find((s) => s.id === serverId && s.owner_type === 'admin');
+    if (!server) {
+      return { error: { message: 'Admin-managed server not found.', code: 'SERVER_NOT_FOUND' } };
+    }
+    const desiredIds = new Set((userIds || []).map((id) => String(id).trim()).filter(Boolean));
+    const currentForServer = (this.serverAssignments || []).filter((a) => a.server_id === serverId);
+    const currentIds = new Set(currentForServer.map((a) => a.user_id));
+
+    const addedUserIds = [...desiredIds].filter((id) => !currentIds.has(id));
+    const removedUserIds = [...currentIds].filter((id) => !desiredIds.has(id));
+
+    this.serverAssignments = (this.serverAssignments || []).filter(
+      (a) => a.server_id !== serverId || desiredIds.has(a.user_id)
+    );
+
+    const now = new Date().toISOString();
+    for (const uId of addedUserIds) {
+      this.serverAssignments.push({
+        id: crypto.randomUUID(),
+        server_id: serverId,
+        user_id: uId,
+        assigned_by: assignedBy,
+        assigned_at: now,
+        is_default: false
+      });
+    }
+
+    for (const uId of removedUserIds) {
+      const u = (this.users || []).find((usr) => usr.id === uId);
+      if (u && u.default_server_id === serverId) {
+        u.default_server_id = null;
+      }
+    }
+
+    return {
+      addedUserIds,
+      removedUserIds,
+      assignments: this.getServerAssignments(serverId)
+    };
+  }
+
+  revokeServerAssignment(serverId, userId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const before = (this.serverAssignments || []).length;
+    this.serverAssignments = (this.serverAssignments || []).filter(
+      (a) => !(a.server_id === serverId && a.user_id === userId)
+    );
+    const removed = (this.serverAssignments || []).length < before;
+    if (removed) {
+      const u = (this.users || []).find((usr) => usr.id === userId);
+      if (u && u.default_server_id === serverId) {
+        u.default_server_id = null;
+      }
+    }
+    return { removed };
+  }
+
+  removeAllAssignmentsForServer(serverId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const removed = (this.serverAssignments || []).filter((a) => a.server_id === serverId);
+    this.serverAssignments = (this.serverAssignments || []).filter((a) => a.server_id !== serverId);
+    for (const u of (this.users || [])) {
+      if (u.default_server_id === serverId) {
+        u.default_server_id = null;
+      }
+    }
+    return removed.length;
+  }
+
+  deleteServersByOwner(ownerId) {
+    const ownedIds = new Set(this.servers.filter((s) => s.owner_id === ownerId && s.owner_type !== 'admin').map((s) => s.id));
+    this.servers = this.servers.filter((s) => !ownedIds.has(s.id));
+    this.serverAssignments = (this.serverAssignments || []).filter((a) => a.user_id !== ownerId && !ownedIds.has(a.server_id));
+    return { success: true };
+  }
+
+  createUserServer(serverData, ownerId) {
+    const existing = this.getUserOwnedServers(ownerId);
+    if (existing.length >= 5) {
+      return { data: null, error: { message: 'Maximum 5 servers per user allowed', code: 'LIMIT_EXCEEDED' } };
+    }
+    const isFirst = existing.length === 0 && this.getAssignmentsByUser(ownerId).length === 0;
+    const shouldBeDefault = Boolean(serverData.is_default || isFirst);
+
+    if (shouldBeDefault) {
+      for (const s of this.servers) {
+        if (s.owner_id === ownerId && s.owner_type !== 'admin') s.is_default = false;
+      }
+      for (const a of (this.serverAssignments || [])) {
+        if (a.user_id === ownerId) a.is_default = false;
+      }
+    }
+
+    const queueTimeoutMs = serverData.queue_timeout_ms !== undefined
+      ? Number(serverData.queue_timeout_ms)
+      : (serverData.queue_timeout_seconds !== undefined ? Number(serverData.queue_timeout_seconds) * 1000 : 20000);
+
+    const rfcCallTimeoutMs = serverData.rfc_call_timeout_ms !== undefined
+      ? Number(serverData.rfc_call_timeout_ms)
+      : (serverData.rfc_call_timeout_seconds !== undefined ? Number(serverData.rfc_call_timeout_seconds) * 1000 : 45000);
+
+    const encryptedPwd = serverData.sap_password_encrypted !== undefined
+      ? serverData.sap_password_encrypted
+      : (serverData.sap_password ? encryptPassword(String(serverData.sap_password)) : null);
+
+    const newServer = {
+      id: crypto.randomUUID(),
+      name: serverData.name || 'SAP Server',
+      ashost: serverData.ashost,
+      sysnr: serverData.sysnr || '00',
+      client: serverData.client || '100',
+      lang: serverData.lang || 'EN',
+      environment: normalizeEnvironmentForDb(serverData.environment || serverData.type),
+      router: serverData.router || null,
+      gwserv: serverData.gwserv || null,
+      sap_username: serverData.sap_username || null,
+      sap_password: encryptedPwd,
+      sap_password_encrypted: encryptedPwd,
+      max_connections: Math.min(Math.max(Number(serverData.max_connections) || 3, 1), 5),
+      per_user_limit: Math.min(Math.max(Number(serverData.per_user_limit) || 2, 1), 5),
+      queue_timeout_ms: queueTimeoutMs,
+      rfc_call_timeout_ms: rfcCallTimeoutMs,
+      is_active: serverData.is_active !== false,
+      is_disabled: false,
+      is_default: shouldBeDefault,
+      owner_type: 'user',
+      owner_id: ownerId,
+      created_by: ownerId,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    this.servers.push(newServer);
+    if (shouldBeDefault) {
+      const ownerUser = (this.users || []).find((u) => u.id === ownerId);
+      if (ownerUser) ownerUser.default_server_id = newServer.id;
+    }
+    try {
+      this.setServerModules(newServer.id, [MODULE_KEYS.BOM], ownerId);
+    } catch (_) {}
+    return { data: newServer, error: null };
+  }
+
+  updateUserServer(serverId, ownerId, updateData) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const server = this.servers.find((s) => s.id === serverId && s.owner_id === ownerId && s.owner_type !== 'admin');
+    if (!server) {
+      return { data: null, error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+
+    if (updateData.is_default) {
+      for (const s of this.servers) {
+        if (s.owner_id === ownerId && s.owner_type !== 'admin') s.is_default = false;
+      }
+      for (const a of (this.serverAssignments || [])) {
+        if (a.user_id === ownerId) a.is_default = false;
+      }
+      const ownerUser = (this.users || []).find((u) => u.id === ownerId);
+      if (ownerUser) ownerUser.default_server_id = serverId;
+    }
+
+    // Apply allowed updates
+    if (updateData.name !== undefined) server.name = updateData.name;
+    if (updateData.ashost !== undefined) server.ashost = updateData.ashost;
+    if (updateData.sysnr !== undefined) server.sysnr = updateData.sysnr;
+    if (updateData.client !== undefined) server.client = updateData.client;
+    if (updateData.lang !== undefined) server.lang = updateData.lang;
+    if (updateData.environment !== undefined || updateData.type !== undefined) {
+      server.environment = normalizeEnvironmentForDb(updateData.environment || updateData.type);
+    }
+    if (updateData.router !== undefined) server.router = updateData.router;
+    if (updateData.gwserv !== undefined) server.gwserv = updateData.gwserv;
+    if (updateData.sap_username !== undefined) server.sap_username = updateData.sap_username;
+    // Leave blank to keep existing encrypted password:
+    if (updateData.sap_password_encrypted !== undefined) {
+      server.sap_password_encrypted = updateData.sap_password_encrypted;
+    } else if (updateData.sap_password && String(updateData.sap_password).trim()) {
+      server.sap_password_encrypted = encryptPassword(String(updateData.sap_password));
+    }
+    if (updateData.max_connections !== undefined) {
+      server.max_connections = Math.min(Math.max(Number(updateData.max_connections) || 1, 1), 5);
+    }
+    if (updateData.per_user_limit !== undefined) {
+      server.per_user_limit = Math.min(Math.max(Number(updateData.per_user_limit) || 1, 1), server.max_connections);
+    }
+    if (updateData.queue_timeout_ms !== undefined) {
+      server.queue_timeout_ms = Number(updateData.queue_timeout_ms);
+    } else if (updateData.queue_timeout_seconds !== undefined) {
+      server.queue_timeout_ms = Number(updateData.queue_timeout_seconds) * 1000;
+    }
+    if (updateData.rfc_call_timeout_ms !== undefined) {
+      server.rfc_call_timeout_ms = Number(updateData.rfc_call_timeout_ms);
+    } else if (updateData.rfc_call_timeout_seconds !== undefined) {
+      server.rfc_call_timeout_ms = Number(updateData.rfc_call_timeout_seconds) * 1000;
+    }
+    if (updateData.is_default !== undefined) server.is_default = Boolean(updateData.is_default);
+    if (updateData.is_active !== undefined) server.is_active = Boolean(updateData.is_active);
+    server.updated_at = new Date().toISOString();
+
+    return { data: server, error: null };
+  }
+
+  deleteUserServer(serverId, ownerId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const idx = this.servers.findIndex((s) => s.id === serverId && s.owner_id === ownerId && s.owner_type !== 'admin');
+    if (idx === -1) {
+      return { error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+    this.servers.splice(idx, 1);
+    this.serverAssignments = (this.serverAssignments || []).filter((a) => a.server_id !== serverId);
+    this.server_modules = this.server_modules.filter((m) => m.server_id !== serverId);
+    const ownerUser = (this.users || []).find((u) => u.id === ownerId);
+    if (ownerUser && ownerUser.default_server_id === serverId) {
+      ownerUser.default_server_id = null;
+    }
+    deletePersistedCredential(serverId);
+    return { success: true, error: null };
+  }
+
+  setUserDefaultServer(serverId, userId, role = 'user') {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    const server = this.servers.find((s) => s.id === serverId && !s.is_disabled && s.is_active !== false);
+    if (!server) {
+      return { data: null, error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+    const isOwner = server.owner_type !== 'admin' && server.owner_id === userId;
+    const isAssigned = server.owner_type === 'admin' && this.isUserAssignedToServer(userId, serverId);
+    const isAdminOwnedOrManaged = role === 'admin' && server.owner_type === 'admin';
+    if (!isOwner && !isAssigned && !isAdminOwnedOrManaged) {
+      return { data: null, error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+
+    for (const s of this.servers) {
+      if (s.owner_id === userId) s.is_default = false;
+    }
+    for (const a of (this.serverAssignments || [])) {
+      if (a.user_id === userId) a.is_default = false;
+    }
+
+    const userRec = (this.users || []).find((u) => u.id === userId);
+    if (userRec) userRec.default_server_id = serverId;
+
+    if (isOwner || server.owner_id === userId) {
+      server.is_default = true;
+      server.updated_at = new Date().toISOString();
+    } else if (isAssigned) {
+      const assign = (this.serverAssignments || []).find((a) => a.user_id === userId && a.server_id === serverId);
+      if (assign) assign.is_default = true;
+    }
+    return { data: { ...server, is_default: true }, error: null };
+  }
+
+  getAllowlist() {
+    if (this.isSimulatedHang('getAllowlist')) return new Promise(() => {});
+    return this.server_allowlist || this.allowlist || [];
+  }
+
+  addAllowlistEntry({ pattern, type = 'Development', comment = null, created_by = null }) {
+    supabaseCache.invalidateAllowlist();
+    if (!this.allowlist) this.allowlist = [];
+    const entry = {
+      id: crypto.randomUUID(),
+      pattern: String(pattern).trim(),
+      type,
+      comment: comment ? String(comment).trim() : null,
+      created_by,
+      created_at: new Date().toISOString()
+    };
+    this.allowlist.unshift(entry);
+    return { data: entry, error: null };
+  }
+
+  getAdminSettings() {
+    if (!this.admin_settings) {
+      this.admin_settings = {
+        allow_untested_servers: false,
+        require_test_connection: true
+      };
+    }
+    return this.admin_settings;
+  }
+
+  updateAdminSettings(updates = {}) {
+    this.admin_settings = { ...this.getAdminSettings(), ...updates };
+    return this.admin_settings;
+  }
+
+  deleteAllowlistEntry(id) {
+    supabaseCache.invalidateAllowlist();
+    if (!this.allowlist) this.allowlist = [];
+    const idx = this.allowlist.findIndex((e) => e.id === id);
+    if (idx === -1) {
+      return { error: { message: 'Allowlist entry not found' } };
+    }
+    this.allowlist.splice(idx, 1);
+    return { success: true, error: null };
   }
 
   verifyPassword(email, currentPassword) {
@@ -468,7 +1075,8 @@ class InMemorySupabaseStore {
     if (!user) {
       return { valid: false, error: { message: 'User not found' } };
     }
-    if (user.password !== currentPassword) {
+    const storedAuthPwd = this._mockAuthUsers.get(user.email.toLowerCase());
+    if (storedAuthPwd && storedAuthPwd !== currentPassword) {
       return { valid: false, error: { message: 'Current password is incorrect.' } };
     }
     return { valid: true, error: null };
@@ -488,23 +1096,44 @@ class InMemorySupabaseStore {
       id: u.id,
       email: u.email,
       role: u.role,
-      created_at: u.created_at
+      created_at: u.created_at,
+      is_disabled: Boolean(u.is_disabled),
+      must_change_password: Boolean(u.must_change_password)
     }));
   }
 
   // --- Module Operations ---
   getServerModules(serverId) {
-    if (!this.configured_servers.has(serverId)) {
-      // Unconfigured server defaults to having BOM enabled per migration requirement
-      return [MODULE_KEYS.BOM];
+    if (this.isSimulatedHang('getServerModules')) return new Promise(() => {});
+    const server = this.servers.find((s) => s.id === serverId);
+    if (server && server.is_disabled) {
+      return [];
     }
-    return this.server_modules
+
+    const explicit = this.server_modules
       .filter((m) => m.server_id === serverId)
       .map((m) => m.module_key)
       .filter((k) => isModuleAvailable(k));
+
+    if (explicit.length > 0) {
+      return explicit;
+    }
+
+    // Owner-owned server fallback: if no module rows exist, owners get all BOM modules by default
+    if (server && server.owner_id) {
+      return [MODULE_KEYS.BOM];
+    }
+
+    if (!this.configured_servers.has(serverId)) {
+      // Unconfigured legacy server defaults to having BOM enabled per migration requirement
+      return [MODULE_KEYS.BOM];
+    }
+
+    return [];
   }
 
   setServerModules(serverId, moduleKeys = [], adminUserId = null) {
+    supabaseCache.invalidateModules(serverId);
     const invalid = (moduleKeys || []).filter((k) => !isModuleAvailable(k));
     if (invalid.length > 0) {
       throw new Error(`Cannot enable coming soon or invalid module(s): ${invalid.join(', ')}`);
@@ -530,7 +1159,10 @@ class InMemorySupabaseStore {
   }
 
   isModuleEnabled(serverId, moduleKey) {
+    if (this.isSimulatedHang('isModuleEnabled') || this.isSimulatedHang('isModuleEnabledForServer')) return new Promise(() => {});
     if (!isModuleAvailable(moduleKey)) return false;
+    const server = this.servers.find((s) => s.id === serverId);
+    if (!server || server.is_disabled) return false;
     const modules = this.getServerModules(serverId);
     return modules.includes(moduleKey);
   }
@@ -571,6 +1203,7 @@ class InMemorySupabaseStore {
   }
 
   getServerById(id) {
+    if (this.isSimulatedHang('getServerById')) return new Promise(() => {});
     const s = this.servers.find((srv) => srv.id === id);
     if (!s) return null;
     return { ...s, modules: this.getServerModules(s.id) };
@@ -598,16 +1231,21 @@ class InMemorySupabaseStore {
       client: String(serverData.client || '100'),
       lang: (serverData.lang || 'EN').toUpperCase(),
       environment: env,
-      router: serverData.router || '/H/103.206.249.51/H/',
-      gwserv: serverData.gwserv || '3309',
+      router: serverData.router ? String(serverData.router).trim() : null,
+      gwserv: serverData.gwserv || null,
       sap_username: serverData.sap_username ? String(serverData.sap_username).trim() : null,
       sap_password_encrypted: encryptedPassword,
+      owner_type: serverData.owner_type || (serverData.owner_id ? 'user' : 'admin'),
+      owner_id: serverData.owner_id ?? null,
+      created_by: serverData.createdBy || serverData.created_by || null,
+      is_disabled: Boolean(serverData.is_disabled),
       is_active: serverData.is_active !== undefined ? Boolean(serverData.is_active) : true,
       max_connections: serverData.max_connections !== undefined ? Number(serverData.max_connections) : 3,
       per_user_limit: serverData.per_user_limit !== undefined ? Number(serverData.per_user_limit) : 2,
       queue_timeout_ms: serverData.queue_timeout_ms !== undefined ? Number(serverData.queue_timeout_ms) : 20000,
       rfc_call_timeout_ms: serverData.rfc_call_timeout_ms !== undefined ? Number(serverData.rfc_call_timeout_ms) : 45000,
-      created_at: new Date().toISOString()
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
     };
     this.servers.push(newServer);
 
@@ -635,6 +1273,8 @@ class InMemorySupabaseStore {
   }
 
   updateServer(id, serverData) {
+    supabaseCache.invalidateServer(id);
+    supabaseCache.invalidateAllServers();
     const server = this.servers.find((s) => s.id === id);
     if (!server) return null;
     if (serverData.name !== undefined) server.name = serverData.name;
@@ -650,6 +1290,11 @@ class InMemorySupabaseStore {
     if (serverData.per_user_limit !== undefined) server.per_user_limit = Number(serverData.per_user_limit);
     if (serverData.queue_timeout_ms !== undefined) server.queue_timeout_ms = Number(serverData.queue_timeout_ms);
     if (serverData.rfc_call_timeout_ms !== undefined) server.rfc_call_timeout_ms = Number(serverData.rfc_call_timeout_ms);
+
+    if (serverData.is_disabled !== undefined) server.is_disabled = Boolean(serverData.is_disabled);
+    if (serverData.owner_id !== undefined) server.owner_id = serverData.owner_id;
+    if (serverData.owner_type !== undefined) server.owner_type = serverData.owner_type;
+    if (serverData.is_default !== undefined) server.is_default = Boolean(serverData.is_default);
 
     if (serverData.sap_username !== undefined) {
       server.sap_username = serverData.sap_username ? String(serverData.sap_username).trim() : null;
@@ -681,13 +1326,19 @@ class InMemorySupabaseStore {
   }
 
   deleteServer(id) {
+    supabaseCache.invalidateServer(id);
+    supabaseCache.invalidateAllServers();
     const idx = this.servers.findIndex((s) => s.id === id);
     if (idx === -1) return false;
     this.servers.splice(idx, 1);
     this.permissions = this.permissions.filter((p) => p.server_id !== id);
+    this.serverAssignments = (this.serverAssignments || []).filter((a) => a.server_id !== id);
+    for (const u of (this.users || [])) {
+      if (u.default_server_id === id) u.default_server_id = null;
+    }
     this.server_modules = this.server_modules.filter((m) => m.server_id !== id);
     deletePersistedCredential(id);
-        return true;
+    return true;
   }
 
   setColumnMissing(isMissing) {
@@ -749,15 +1400,30 @@ class InMemorySupabaseStore {
   }
 
   getAvailableServersForUser(userId, role) {
+    if (this.isSimulatedHang('getAvailableServersForUser')) return new Promise(() => {});
+    const assignedSet = new Set((this.serverAssignments || []).filter((a) => a.user_id === userId).map((a) => a.server_id));
+    const userRec = (this.users || []).find((u) => u.id === userId);
+    const defaultId = userRec?.default_server_id || null;
+
     const formatServer = (s, perms) => {
       const hasPassword = Boolean(s.sap_password_encrypted);
       const isConfigured = Boolean(s.sap_username && hasPassword);
+      const isAdminSrv = s.owner_type === 'admin';
+      const isAssigned = isAdminSrv && assignedSet.has(s.id);
+      const assignRec = isAssigned ? (this.serverAssignments || []).find((a) => a.user_id === userId && a.server_id === s.id) : null;
       return {
         id: s.id,
         name: s.name,
+        ashost: s.ashost,
+        sysnr: s.sysnr,
+        client: s.client,
+        lang: s.lang || 'EN',
         environment: s.environment,
         created_at: s.created_at,
-        sap_username: role === 'admin' ? (s.sap_username || null) : maskSapUsername(s.sap_username),
+        owner_type: isAdminSrv ? 'admin' : 'user',
+        assigned_by_admin: Boolean(isAssigned),
+        is_default: defaultId ? s.id === defaultId : Boolean(isAssigned ? assignRec?.is_default : s.is_default),
+        sap_username: (role === 'admin' || s.owner_id === userId || isAssigned) ? (s.sap_username || null) : maskSapUsername(s.sap_username),
         has_password: hasPassword,
         credentials_status: isConfigured ? 'saved' : 'not_set',
         is_active: s.is_active,
@@ -765,42 +1431,50 @@ class InMemorySupabaseStore {
         per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
         queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
         rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
-        permissions: role === 'admin' ? [...ALL_BOM_APPS] : normalizePermissions(perms || [])
+        permissions: [...ALL_BOM_APPS]
       };
     };
 
-    // If user is admin, they have access to all active servers with all apps
-    if (role === 'admin') {
-      return this.servers
-        .filter((s) => s.is_active)
-        .map((s) => formatServer(s, ALL_BOM_APPS));
-    }
-
-    // Join user permissions with active servers
     const userPerms = this.permissions.filter((p) => p.user_id === userId);
     const permMap = new Map(userPerms.map((p) => [p.server_id, p.permissions]));
 
+    if (role === 'admin') {
+      return this.servers
+        .filter((s) => s.is_active !== false && !s.is_disabled && (s.owner_type === 'admin' || s.owner_id === userId))
+        .map((s) => formatServer(s, ALL_BOM_APPS));
+    }
+
     return this.servers
-      .filter((s) => s.is_active && permMap.has(s.id))
-      .map((s) => formatServer(s, permMap.get(s.id)));
+      .filter((s) => {
+        if (s.is_disabled || s.is_active === false) return false;
+        if (s.owner_type === 'admin') {
+          return assignedSet.has(s.id) || permMap.has(s.id);
+        }
+        return s.owner_id === userId;
+      })
+      .map((s) => formatServer(s, permMap.get(s.id) || ALL_BOM_APPS));
   }
 
   checkUserServerAccess(userId, serverId, role) {
-    const server = this.servers.find((s) => s.id === serverId && s.is_active);
+    if (this.isSimulatedHang('checkUserServerAccess')) return new Promise(() => {});
+    const server = this.servers.find((s) => s.id === serverId && !s.is_disabled);
     if (!server) {
       return { permitted: false, reason: 'Access denied: Server not found or inactive', server: null, permissions: [] };
     }
-    if (role === 'admin') {
+    if (server.owner_type === 'admin') {
+      if (role === 'admin' || (server.owner_id && server.owner_id === userId) || this.isUserAssignedToServer(userId, serverId)) {
+        return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
+      }
+      const perm = this.permissions.find((p) => p.user_id === userId && p.server_id === serverId);
+      if (perm) {
+        return { permitted: true, server, permissions: normalizePermissions(perm.permissions || ALL_BOM_APPS) };
+      }
+      return { permitted: false, reason: 'Access denied: This server is not assigned to you.', server: null, permissions: [] };
+    }
+    if (server.owner_id && server.owner_id === userId) {
       return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
     }
-    const perm = this.permissions.find(
-      (p) => p.user_id === userId && p.server_id === serverId
-    );
-    if (!perm) {
-      return { permitted: false, reason: 'Access denied: No permission granted for this server', server: null, permissions: [] };
-    }
-    const permissions = normalizePermissions(perm.permissions || []);
-    return { permitted: true, server, permissions };
+    return { permitted: false, reason: 'Access denied: No permission granted for this server', server: null, permissions: [] };
   }
 }
 
@@ -813,44 +1487,121 @@ export const inMemorySupabase = new InMemorySupabaseStore();
  * Automatically routes to Live Supabase if configured, otherwise InMemory Store
  * ============================================================================
  */
+export function normalizeEnvironmentForDb(envOrType) {
+  if (!envOrType || !String(envOrType).trim()) {
+    throw new Error('Environment type is required and must be Sandbox, Development, QA, or Production.');
+  }
+  const clean = String(envOrType).trim().toUpperCase();
+  if (clean === 'SANDBOX') return 'SANDBOX';
+  if (clean === 'DEVELOPMENT' || clean === 'DEV') return 'DEV';
+  if (clean === 'QA') return 'QA';
+  if (clean === 'PRODUCTION' || clean === 'PROD') return 'PROD';
+  throw new Error(`Invalid environment type: "${envOrType}". Must be one of: Sandbox, Development, QA, Production.`);
+}
+
+const SAP_SERVERS_ALLOWED_COLUMNS = new Set([
+  'id',
+  'name',
+  'ashost',
+  'sysnr',
+  'client',
+  'lang',
+  'environment',
+  'router',
+  'gwserv',
+  'is_active',
+  'created_at',
+  'updated_at',
+  'sap_username',
+  'sap_password_encrypted',
+  'connection_test',
+  'max_connections',
+  'per_user_limit',
+  'queue_timeout_ms',
+  'rfc_call_timeout_ms',
+  'owner_id',
+  'owner_type',
+  'is_disabled',
+  'is_default',
+  'last_used_at',
+  'created_by'
+]);
+
+export { SAP_SERVERS_ALLOWED_COLUMNS };
+
 export const supabaseService = {
   isLive: () => isLiveSupabaseConfigured && !shouldUseInMemory(),
 
   // Reset in-memory store (useful for clean unit tests)
-  resetMemoryStore: () => inMemorySupabase.reset(),
+  resetMemoryStore: () => {
+    supabaseCache.clear();
+    return inMemorySupabase.reset();
+  },
+
+  // Mock test helper: simulate hanging database call
+  setSimulatedHang: (methodName, shouldHang = true) => inMemorySupabase.setSimulatedHang(methodName, shouldHang),
 
   // Auth: Verify token
-  async getUser(token) {
-    if (shouldUseInMemory()) {
-      return inMemorySupabase.getUser(token);
-    }
-    if (!liveSupabase) {
-      throw new Error('Database: Supabase client is not initialized.');
-    }
-    const { data: authData, error: authErr } = await liveSupabase.auth.getUser(token);
-    if (authErr) return { data: null, error: authErr };
-    if (!authData?.user) return { data: null, error: new Error('User not found') };
+  async getUser(token, options = {}) {
+    if (!token) return { data: { user: null }, error: { message: 'No token provided' } };
 
-    const { data: profile, error: profileErr } = await liveSupabase
-      .from('users')
-      .select('role')
-      .eq('id', authData.user.id)
-      .single();
-
-    if (profileErr && profileErr.code !== 'PGRST116') {
-      throw new Error(`Database error fetching user role: ${profileErr.message}`);
-    }
-
-    return {
-      data: {
-        user: {
-          id: authData.user.id,
-          email: authData.user.email,
-          role: profile?.role || 'user'
+    const result = await supabaseCache.getOrFetch(
+      `auth:${token}`,
+      async () => {
+        if (shouldUseInMemory()) {
+          return inMemorySupabase.getUser(token);
         }
+        if (!liveSupabase) {
+          throw new Error('Database: Supabase client is not initialized.');
+        }
+        const { data: authData, error: authErr } = await liveSupabase.auth.getUser(token);
+        if (authErr) return { data: null, error: authErr };
+        if (!authData?.user) return { data: null, error: new Error('User not found') };
+
+        const { data: profile, error: profileErr } = await liveSupabase
+          .from('users')
+          .select('role, must_change_password, is_disabled')
+          .eq('id', authData.user.id)
+          .single();
+
+        if (profileErr && profileErr.code !== 'PGRST116') {
+          throw new Error(`Database error fetching user role: ${profileErr.message}`);
+        }
+
+        return {
+          data: {
+            user: {
+              id: authData.user.id,
+              email: authData.user.email,
+              role: profile?.role || 'user',
+              must_change_password: Boolean(profile?.must_change_password),
+              is_disabled: Boolean(profile?.is_disabled)
+            }
+          },
+          error: null
+        };
       },
-      error: null
-    };
+      { ttlMs: CACHE_TTL.AUTH, allowStale: false, timeoutMs: options?.timeoutMs || DB_TIMEOUT_MS }
+    );
+
+    if (result?.data?.user?.id) {
+      supabaseCache.trackUserToken(result.data.user.id, token);
+    }
+
+    return result;
+  },
+
+  // Auth: renew an expired access token with the refresh token (live Supabase only)
+  async refreshSession(refreshToken) {
+    if (!refreshToken) return { data: null, error: new Error('No refresh token') };
+    if (shouldUseInMemory() || !liveAuthClient) {
+      return { data: null, error: new Error('Session refresh is not available') };
+    }
+    try {
+      return await liveAuthClient.auth.refreshSession({ refresh_token: refreshToken });
+    } catch (err) {
+      return { data: null, error: err };
+    }
   },
 
   // Auth: Sign In
@@ -991,6 +1742,9 @@ export const supabaseService = {
   },
 
   async signOut(token) {
+    if (token) {
+      supabaseCache.invalidate(`auth:${token}`);
+    }
     if (shouldUseInMemory()) {
       return inMemorySupabase.signOut(token);
     }
@@ -1001,9 +1755,9 @@ export const supabaseService = {
   },
 
   // Admin: Create User
-  async createUser({ email, password, role = 'user' }) {
+  async createUser({ email, password, role = 'user', must_change_password = true }) {
     if (shouldUseInMemory()) {
-      return inMemorySupabase.createUser({ email, password, role });
+      return inMemorySupabase.createUser({ email, password, role, must_change_password });
     }
     if (!liveSupabase) {
       throw new Error('Database: Supabase client is not initialized.');
@@ -1020,7 +1774,9 @@ export const supabaseService = {
     const { error: upsertErr } = await liveSupabase.from('users').upsert({
       id: authData.user.id,
       email: authData.user.email,
-      role
+      role,
+      must_change_password: Boolean(must_change_password),
+      is_disabled: false
     });
     if (upsertErr) {
       throw new Error(`Failed to create public user record: ${upsertErr.message}`);
@@ -1032,6 +1788,8 @@ export const supabaseService = {
           id: authData.user.id,
           email: authData.user.email,
           role,
+          must_change_password: Boolean(must_change_password),
+          is_disabled: false,
           created_at: authData.user.created_at
         }
       },
@@ -1039,8 +1797,692 @@ export const supabaseService = {
     };
   },
 
+  // Login Lockout Tracking
+  async getLoginAttempts(email) {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.getLoginAttempts(email);
+    }
+    if (!liveSupabase) return { failed_attempts: 0, locked_until: null, last_attempt_at: null };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const { data, error } = await liveSupabase
+      .from('auth_login_attempts')
+      .select('failed_attempts, locked_until, last_attempt_at')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+    if (error || !data) {
+      return { failed_attempts: 0, locked_until: null, last_attempt_at: null };
+    }
+    return data;
+  },
+
+  async recordFailedLogin(email) {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.recordFailedLogin(email);
+    }
+    if (!liveSupabase) return { failed_attempts: 1, locked_until: null, isLocked: false };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const existing = await this.getLoginAttempts(cleanEmail);
+    const now = Date.now();
+    let locked_until = existing.locked_until;
+
+    if (locked_until && new Date(locked_until).getTime() <= now) {
+      existing.failed_attempts = 0;
+      locked_until = null;
+    }
+
+    const failed_attempts = (existing.failed_attempts || 0) + 1;
+    let isLocked = false;
+    if (failed_attempts >= 5) {
+      locked_until = new Date(now + 15 * 60 * 1000).toISOString();
+      isLocked = true;
+    }
+
+    await liveSupabase
+      .from('auth_login_attempts')
+      .upsert({
+        email: cleanEmail,
+        failed_attempts,
+        locked_until,
+        last_attempt_at: new Date(now).toISOString()
+      }, { onConflict: 'email' });
+
+    return { email: cleanEmail, failed_attempts, locked_until, isLocked };
+  },
+
+  async resetLoginAttempts(email) {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.resetLoginAttempts(email);
+    }
+    if (!liveSupabase) return { success: true };
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    await liveSupabase
+      .from('auth_login_attempts')
+      .delete()
+      .eq('email', cleanEmail);
+    return { success: true };
+  },
+
+  async getUserProfile(userId, options = {}) {
+    if (!userId) return null;
+    return supabaseCache.getOrFetch(
+      `user:${userId}`,
+      async () => {
+        if (shouldUseInMemory()) {
+          return inMemorySupabase.getUserProfile(userId);
+        }
+        if (!liveSupabase) return null;
+        const { data, error } = await liveSupabase
+          .from('users')
+          .select('id, email, role, must_change_password, is_disabled, disabled_at, created_at')
+          .eq('id', userId)
+          .maybeSingle();
+        if (error || !data) return null;
+        return {
+          ...data,
+          must_change_password: Boolean(data.must_change_password),
+          is_disabled: Boolean(data.is_disabled)
+        };
+      },
+      { ttlMs: CACHE_TTL.USER, allowStale: false, timeoutMs: options?.timeoutMs || DB_TIMEOUT_MS }
+    );
+  },
+
+  async setUserMustChangePassword(userId, mustChange) {
+    supabaseCache.invalidateUser(userId);
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.setUserMustChangePassword(userId, mustChange);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const { error } = await liveSupabase
+      .from('users')
+      .update({ must_change_password: Boolean(mustChange), updated_at: new Date().toISOString() })
+      .eq('id', userId);
+    if (error) return { error };
+    return { error: null };
+  },
+
+  async updateProfileAsUser(userId, updates, token) {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.updateProfileAsUser(userId, updates, token);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    return {
+      data: null,
+      error: { message: 'new row violates row-level security policy for table "users"', code: '42501' }
+    };
+  },
+
+  async setUserDisabled(userId, isDisabled, disabledBy = null) {
+    supabaseCache.invalidateUser(userId);
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.setUserDisabled(userId, isDisabled, disabledBy);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const { error } = await liveSupabase
+      .from('users')
+      .update({
+        is_disabled: Boolean(isDisabled),
+        disabled_at: isDisabled ? new Date().toISOString() : null,
+        disabled_by: isDisabled ? disabledBy : null,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', userId);
+    if (error) return { error };
+    return { error: null };
+  },
+
+  async getServersByOwner(ownerId, options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getServersByOwner(ownerId);
+      }
+      if (!liveSupabase) return [];
+      const { data } = await liveSupabase
+        .from('sap_servers')
+        .select('*')
+        .eq('owner_id', ownerId);
+      return data || [];
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getServersByOwner(${ownerId})`);
+  },
+
+  async getUserOwnedServers(ownerId, options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getUserOwnedServers(ownerId);
+      }
+      if (!liveSupabase) return [];
+      const { data } = await liveSupabase
+        .from('sap_servers')
+        .select('*')
+        .eq('owner_id', ownerId)
+        .neq('owner_type', 'admin');
+      return data || [];
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getUserOwnedServers(${ownerId})`);
+  },
+
+  async getAdminManagedServers(options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getAdminManagedServers();
+      }
+      if (!liveSupabase) return [];
+      const { data, error } = await liveSupabase
+        .from('sap_servers')
+        .select('*')
+        .eq('owner_type', 'admin')
+        .order('name');
+      if (error) throw new Error(`Database error fetching admin servers: ${error.message}`);
+      return data || [];
+    }, options?.timeoutMs || DB_TIMEOUT_MS, 'Supabase getAdminManagedServers');
+  },
+
+  async getUserServerCounts(options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getUserServerCounts();
+      }
+      if (!liveSupabase) return [];
+      const [usersRes, serversRes] = await Promise.all([
+        liveSupabase.from('users').select('id, email, role').order('email'),
+        liveSupabase.from('sap_servers').select('owner_id, owner_type').neq('owner_type', 'admin')
+      ]);
+      const counts = new Map();
+      for (const row of (serversRes.data || [])) {
+        if (!row.owner_id) continue;
+        counts.set(row.owner_id, (counts.get(row.owner_id) || 0) + 1);
+      }
+      return (usersRes.data || []).map((u) => ({
+        user_id: u.id,
+        email: u.email,
+        role: u.role || 'user',
+        count: counts.get(u.id) || 0
+      }));
+    }, options?.timeoutMs || DB_TIMEOUT_MS, 'Supabase getUserServerCounts');
+  },
+
+  async getServerAssignments(serverId, options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getServerAssignments(serverId);
+      }
+      if (!liveSupabase) return [];
+      const { data, error } = await liveSupabase
+        .from('server_assignments')
+        .select('id, server_id, user_id, assigned_by, assigned_at, is_default')
+        .eq('server_id', serverId);
+      if (error) throw new Error(`Database error loading server assignments: ${error.message}`);
+      const allUsers = await this.listUsers();
+      const userMap = new Map((allUsers || []).map((u) => [u.id, u]));
+      return (data || []).map((a) => {
+        const u = userMap.get(a.user_id);
+        return {
+          ...a,
+          email: u?.email || a.user_id,
+          role: u?.role || 'user'
+        };
+      });
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getServerAssignments(${serverId})`);
+  },
+
+  async getAssignmentsByUser(userId, options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.getAssignmentsByUser(userId);
+      }
+      if (!liveSupabase) return [];
+      const { data, error } = await liveSupabase
+        .from('server_assignments')
+        .select('id, server_id, user_id, assigned_by, assigned_at, is_default')
+        .eq('user_id', userId);
+      if (error) return [];
+      return data || [];
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getAssignmentsByUser(${userId})`);
+  },
+
+  async isUserAssignedToServer(userId, serverId, options = {}) {
+    if (!userId || !serverId) return false;
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        return inMemorySupabase.isUserAssignedToServer(userId, serverId);
+      }
+      if (!liveSupabase) return false;
+      const { data, error } = await liveSupabase
+        .from('server_assignments')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('server_id', serverId)
+        .maybeSingle();
+      if (error) return false;
+      return Boolean(data);
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase isUserAssignedToServer(${userId}, ${serverId})`);
+  },
+
+  async setServerAssignments(serverId, userIds = [], assignedBy = null) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.setServerAssignments(serverId, userIds, assignedBy);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const server = await this.getServerById(serverId);
+    if (!server || server.owner_type !== 'admin') {
+      return { error: { message: 'Admin-managed server not found.', code: 'SERVER_NOT_FOUND' } };
+    }
+    const desiredIds = new Set((userIds || []).map((id) => String(id).trim()).filter(Boolean));
+    const current = await this.getServerAssignments(serverId);
+    const currentIds = new Set(current.map((a) => a.user_id));
+
+    const addedUserIds = [...desiredIds].filter((id) => !currentIds.has(id));
+    const removedUserIds = [...currentIds].filter((id) => !desiredIds.has(id));
+
+    if (removedUserIds.length > 0) {
+      await liveSupabase
+        .from('server_assignments')
+        .delete()
+        .eq('server_id', serverId)
+        .in('user_id', removedUserIds);
+      await liveSupabase
+        .from('users')
+        .update({ default_server_id: null })
+        .eq('default_server_id', serverId)
+        .in('id', removedUserIds);
+    }
+
+    if (addedUserIds.length > 0) {
+      const now = new Date().toISOString();
+      const rows = addedUserIds.map((uId) => ({
+        server_id: serverId,
+        user_id: uId,
+        assigned_by: assignedBy,
+        assigned_at: now,
+        is_default: false
+      }));
+      const { error: insErr } = await liveSupabase.from('server_assignments').insert(rows);
+      if (insErr) {
+        return { error: { message: `Database error saving assignments: ${insErr.message}` } };
+      }
+    }
+
+    const assignments = await this.getServerAssignments(serverId);
+    return { addedUserIds, removedUserIds, assignments };
+  },
+
+  async revokeServerAssignment(serverId, userId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.revokeServerAssignment(serverId, userId);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const existing = await this.isUserAssignedToServer(userId, serverId);
+    if (!existing) return { removed: false };
+    await liveSupabase
+      .from('server_assignments')
+      .delete()
+      .eq('server_id', serverId)
+      .eq('user_id', userId);
+    await liveSupabase
+      .from('users')
+      .update({ default_server_id: null })
+      .eq('id', userId)
+      .eq('default_server_id', serverId);
+    return { removed: true };
+  },
+
+  async removeAllAssignmentsForServer(serverId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.removeAllAssignmentsForServer(serverId);
+    }
+    if (!liveSupabase) return 0;
+    const current = await this.getServerAssignments(serverId);
+    await liveSupabase.from('server_assignments').delete().eq('server_id', serverId);
+    await liveSupabase.from('users').update({ default_server_id: null }).eq('default_server_id', serverId);
+    return current.length;
+  },
+
+  async deleteServersByOwner(ownerId) {
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.deleteServersByOwner(ownerId);
+    }
+    if (!liveSupabase) return { success: true };
+    await liveSupabase.from('server_assignments').delete().eq('user_id', ownerId);
+    await liveSupabase
+      .from('sap_servers')
+      .delete()
+      .eq('owner_id', ownerId)
+      .neq('owner_type', 'admin');
+    return { success: true };
+  },
+
+  async createUserServer(serverData, ownerId) {
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.createUserServer(serverData, ownerId);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const existing = await this.getUserOwnedServers(ownerId);
+    if (existing.length >= 5) {
+      return { data: null, error: { message: 'Maximum 5 servers per user allowed', code: 'LIMIT_EXCEEDED' } };
+    }
+    const existingAssignments = await this.getAssignmentsByUser(ownerId);
+    const isFirst = existing.length === 0 && existingAssignments.length === 0;
+    const shouldBeDefault = Boolean(serverData.is_default || isFirst);
+
+    if (shouldBeDefault) {
+      await liveSupabase
+        .from('sap_servers')
+        .update({ is_default: false })
+        .eq('owner_id', ownerId)
+        .neq('owner_type', 'admin');
+      await liveSupabase
+        .from('server_assignments')
+        .update({ is_default: false })
+        .eq('user_id', ownerId);
+    }
+
+    const queueTimeoutMs = serverData.queue_timeout_ms !== undefined
+      ? Number(serverData.queue_timeout_ms)
+      : (serverData.queue_timeout_seconds !== undefined ? Number(serverData.queue_timeout_seconds) * 1000 : 20000);
+
+    const rfcCallTimeoutMs = serverData.rfc_call_timeout_ms !== undefined
+      ? Number(serverData.rfc_call_timeout_ms)
+      : (serverData.rfc_call_timeout_seconds !== undefined ? Number(serverData.rfc_call_timeout_seconds) * 1000 : 45000);
+
+    const insertPayload = {
+      is_default: shouldBeDefault,
+      owner_type: 'user',
+      owner_id: ownerId,
+      created_by: ownerId,
+      environment: normalizeEnvironmentForDb(serverData.environment || serverData.type),
+      max_connections: Math.min(Math.max(Number(serverData.max_connections) || 3, 1), 5),
+      per_user_limit: Math.min(Math.max(Number(serverData.per_user_limit) || 2, 1), 5),
+      queue_timeout_ms: queueTimeoutMs,
+      rfc_call_timeout_ms: rfcCallTimeoutMs,
+      updated_at: new Date().toISOString()
+    };
+
+    if (serverData.sap_password_encrypted !== undefined) {
+      insertPayload.sap_password_encrypted = serverData.sap_password_encrypted;
+    } else if (serverData.sap_password) {
+      insertPayload.sap_password_encrypted = encryptPassword(String(serverData.sap_password));
+    }
+
+    for (const [key, val] of Object.entries(serverData)) {
+      if (SAP_SERVERS_ALLOWED_COLUMNS.has(key) && insertPayload[key] === undefined) {
+        insertPayload[key] = val;
+      }
+    }
+
+    const { data, error } = await liveSupabase
+      .from('sap_servers')
+      .insert([insertPayload])
+      .select()
+      .single();
+
+    if (!error && data?.id) {
+      if (shouldBeDefault) {
+        try {
+          await liveSupabase.from('users').update({ default_server_id: data.id }).eq('id', ownerId);
+        } catch (_) {}
+      }
+      try {
+        await liveSupabase
+          .from('server_modules')
+          .insert([{
+            server_id: data.id,
+            module_key: MODULE_KEYS.BOM,
+            enabled_by: ownerId,
+            enabled_at: new Date().toISOString()
+          }]);
+      } catch (modErr) {
+        console.warn('[Database] Failed to insert initial server_modules for user server:', modErr.message);
+      }
+      inMemorySupabase.setServerModules(data.id, [MODULE_KEYS.BOM], ownerId);
+    }
+
+    return { data, error };
+  },
+
+  async createAdminServer(serverData, adminId) {
+    supabaseCache.invalidateAllServers();
+    const payload = {
+      ...serverData,
+      owner_type: 'admin',
+      owner_id: null,
+      createdBy: adminId,
+      created_by: adminId
+    };
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.createServer(payload);
+    }
+    return this.createServer(payload);
+  },
+
+  async updateAdminServer(serverId, updateData) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      const existing = inMemorySupabase.servers.find((s) => s.id === serverId && s.owner_type === 'admin');
+      if (!existing) return null;
+      return inMemorySupabase.updateServer(serverId, updateData);
+    }
+    const existing = await this.getServerById(serverId);
+    if (!existing || existing.owner_type !== 'admin') return null;
+    return this.updateServer(serverId, updateData);
+  },
+
+  async updateUserServer(serverId, ownerId, updateData) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.updateUserServer(serverId, ownerId, updateData);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    if (updateData.is_default) {
+      await liveSupabase
+        .from('sap_servers')
+        .update({ is_default: false })
+        .eq('owner_id', ownerId)
+        .neq('owner_type', 'admin');
+      await liveSupabase
+        .from('server_assignments')
+        .update({ is_default: false })
+        .eq('user_id', ownerId);
+      try {
+        await liveSupabase.from('users').update({ default_server_id: serverId }).eq('id', ownerId);
+      } catch (_) {}
+    }
+
+    const updatePayload = {
+      updated_at: new Date().toISOString()
+    };
+
+    if (updateData.environment !== undefined || updateData.type !== undefined) {
+      updatePayload.environment = normalizeEnvironmentForDb(updateData.environment || updateData.type);
+    }
+
+    if (updateData.queue_timeout_ms !== undefined) {
+      updatePayload.queue_timeout_ms = Number(updateData.queue_timeout_ms);
+    } else if (updateData.queue_timeout_seconds !== undefined) {
+      updatePayload.queue_timeout_ms = Number(updateData.queue_timeout_seconds) * 1000;
+    }
+
+    if (updateData.rfc_call_timeout_ms !== undefined) {
+      updatePayload.rfc_call_timeout_ms = Number(updateData.rfc_call_timeout_ms);
+    } else if (updateData.rfc_call_timeout_seconds !== undefined) {
+      updatePayload.rfc_call_timeout_ms = Number(updateData.rfc_call_timeout_seconds) * 1000;
+    }
+
+    if (updateData.sap_password_encrypted !== undefined) {
+      updatePayload.sap_password_encrypted = updateData.sap_password_encrypted;
+    } else if (updateData.sap_password && String(updateData.sap_password).trim()) {
+      updatePayload.sap_password_encrypted = encryptPassword(String(updateData.sap_password));
+    }
+
+    for (const [key, val] of Object.entries(updateData)) {
+      if (SAP_SERVERS_ALLOWED_COLUMNS.has(key) && updatePayload[key] === undefined && key !== 'owner_type' && key !== 'owner_id') {
+        updatePayload[key] = val;
+      }
+    }
+
+    const { data, error } = await liveSupabase
+      .from('sap_servers')
+      .update(updatePayload)
+      .eq('id', serverId)
+      .eq('owner_id', ownerId)
+      .neq('owner_type', 'admin')
+      .select()
+      .single();
+    return { data, error };
+  },
+
+  async deleteUserServer(serverId, ownerId) {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.deleteUserServer(serverId, ownerId);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const { error } = await liveSupabase
+      .from('sap_servers')
+      .delete()
+      .eq('id', serverId)
+      .eq('owner_id', ownerId)
+      .neq('owner_type', 'admin');
+    if (!error) {
+      try {
+        await liveSupabase.from('users').update({ default_server_id: null }).eq('id', ownerId).eq('default_server_id', serverId);
+      } catch (_) {}
+      deletePersistedCredential(serverId);
+    }
+    return { error: error || null, success: !error };
+  },
+
+  async setUserDefaultServer(serverId, userId, role = 'user') {
+    supabaseCache.invalidateServer(serverId);
+    supabaseCache.invalidateAllServers();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.setUserDefaultServer(serverId, userId, role);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const server = await this.getServerById(serverId);
+    if (!server || server.is_disabled || server.is_active === false) {
+      return { data: null, error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+    const isOwner = server.owner_type !== 'admin' && server.owner_id === userId;
+    const isAssigned = server.owner_type === 'admin' && (await this.isUserAssignedToServer(userId, serverId));
+    const isAdminAllowed = role === 'admin' && server.owner_type === 'admin';
+    if (!isOwner && !isAssigned && !isAdminAllowed) {
+      return { data: null, error: { message: 'Server not found', code: 'SERVER_NOT_FOUND' } };
+    }
+
+    await liveSupabase
+      .from('sap_servers')
+      .update({ is_default: false })
+      .eq('owner_id', userId)
+      .neq('owner_type', 'admin');
+    await liveSupabase
+      .from('server_assignments')
+      .update({ is_default: false })
+      .eq('user_id', userId);
+    try {
+      await liveSupabase
+        .from('users')
+        .update({ default_server_id: serverId })
+        .eq('id', userId);
+    } catch (_) {}
+
+    if (isOwner) {
+      const { data, error } = await liveSupabase
+        .from('sap_servers')
+        .update({ is_default: true, updated_at: new Date().toISOString() })
+        .eq('id', serverId)
+        .eq('owner_id', userId)
+        .select()
+        .single();
+      return { data, error };
+    }
+    if (isAssigned) {
+      await liveSupabase
+        .from('server_assignments')
+        .update({ is_default: true })
+        .eq('server_id', serverId)
+        .eq('user_id', userId);
+    }
+    return { data: { ...server, is_default: true }, error: null };
+  },
+
+  async getAllowlist(timeoutMs = DB_TIMEOUT_MS) {
+    const effectiveTimeout = Number(process.env.DB_TIMEOUT_MS) || timeoutMs || 5000;
+    return supabaseCache.getOrFetch(
+      'allowlist',
+      async () => {
+        if (shouldUseInMemory()) {
+          return inMemorySupabase.getAllowlist();
+        }
+        if (!liveSupabase) return [];
+        const { data, error } = await liveSupabase
+          .from('server_allowlist')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (error) {
+          throw new Error(`Database error fetching allowlist: ${error.message}`);
+        }
+        return data || [];
+      },
+      { ttlMs: CACHE_TTL.ALLOWLIST, allowStale: true, staleTtlMs: 300000, timeoutMs: effectiveTimeout }
+    );
+  },
+
+  async addAllowlistEntry({ pattern, type, comment, created_by }) {
+    supabaseCache.invalidateAllowlist();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.addAllowlistEntry({ pattern, type, comment, created_by });
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const { data, error } = await liveSupabase
+      .from('server_allowlist')
+      .insert([{ pattern, type, comment, created_by }])
+      .select()
+      .single();
+    if (error) return { data: null, error };
+    return { data, error: null };
+  },
+
+  async deleteAllowlistEntry(id) {
+    supabaseCache.invalidateAllowlist();
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.deleteAllowlistEntry(id);
+    }
+    if (!liveSupabase) throw new Error('Database not configured');
+    const { error } = await liveSupabase
+      .from('server_allowlist')
+      .delete()
+      .eq('id', id);
+    if (error) return { error };
+    return { success: true, error: null };
+  },
+
+  async getAdminSettings() {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.getAdminSettings();
+    }
+    return { allow_untested_servers: false, require_test_connection: true };
+  },
+
+  async updateAdminSettings(updates) {
+    if (shouldUseInMemory()) {
+      return inMemorySupabase.updateAdminSettings(updates);
+    }
+    return { allow_untested_servers: false, ...updates };
+  },
+
   // Admin: Delete User
   async deleteUser(userId) {
+    supabaseCache.invalidateUser(userId);
     if (shouldUseInMemory()) {
       return inMemorySupabase.deleteUser(userId);
     }
@@ -1060,6 +2502,7 @@ export const supabaseService = {
 
   // Password Management
   async updateUserPassword(userId, newPassword) {
+    supabaseCache.invalidateUser(userId);
     if (shouldUseInMemory()) {
       return inMemorySupabase.updateUserPassword(userId, newPassword);
     }
@@ -1124,7 +2567,7 @@ export const supabaseService = {
 
     const { data, error } = await liveSupabase
       .from('users')
-      .select('id, email, role, created_at')
+      .select('id, email, role, created_at, is_disabled, must_change_password')
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -1134,33 +2577,65 @@ export const supabaseService = {
   },
 
   // Modules: Get enabled modules for a server
-  async getServerModules(serverId) {
-    if (shouldUseInMemory()) {
-      return inMemorySupabase.getServerModules(serverId);
+  async getServerModules(serverId, options = {}) {
+    if (!serverId) return [];
+    const req = options?.req;
+    if (req?.selectedServer && req.selectedServer.id === serverId && Array.isArray(req.selectedServer.modules)) {
+      if (!req._serverModules) req._serverModules = {};
+      req._serverModules[serverId] = req.selectedServer.modules;
+      return req.selectedServer.modules;
     }
-    if (!liveSupabase) {
-      throw new Error('Database: Supabase client is not initialized.');
+    if (req?._serverRecord && req._serverRecord.id === serverId && Array.isArray(req._serverRecord.modules)) {
+      if (!req._serverModules) req._serverModules = {};
+      req._serverModules[serverId] = req._serverRecord.modules;
+      return req._serverRecord.modules;
+    }
+    if (req?._serverModules && req._serverModules[serverId]) {
+      return req._serverModules[serverId];
     }
 
-    const { data, error } = await liveSupabase
-      .from('server_modules')
-      .select('module_key')
-      .eq('server_id', serverId);
+    return supabaseCache.getOrFetch(
+      `modules:${serverId}`,
+      async () => {
+        let mods;
+        if (shouldUseInMemory()) {
+          mods = inMemorySupabase.getServerModules(serverId);
+        } else {
+          if (!liveSupabase) {
+            throw new Error('Database: Supabase client is not initialized.');
+          }
 
-    if (error) {
-      throw new Error(`Database error fetching server modules: ${error.message}`);
-    }
+          const { data, error } = await liveSupabase
+            .from('server_modules')
+            .select('module_key')
+            .eq('server_id', serverId);
 
-    if (Array.isArray(data) && data.length > 0) {
-      return data
-        .map((m) => m.module_key)
-        .filter((k) => isModuleAvailable(k));
-    }
-    return [];
+          if (error) {
+            throw new Error(`Database error fetching server modules: ${error.message}`);
+          }
+
+          if (Array.isArray(data) && data.length > 0) {
+            mods = data
+              .map((m) => m.module_key)
+              .filter((k) => isModuleAvailable(k));
+          } else {
+            mods = [MODULE_KEYS.BOM];
+          }
+        }
+
+        if (req && Array.isArray(mods)) {
+          if (!req._serverModules) req._serverModules = {};
+          req._serverModules[serverId] = mods;
+        }
+        return mods;
+      },
+      { ttlMs: CACHE_TTL.MODULES, allowStale: true, staleTtlMs: 300000, timeoutMs: options?.timeoutMs || DB_TIMEOUT_MS }
+    );
   },
 
   // Modules: Set enabled modules for a server (admin action)
   async setServerModules(serverId, moduleKeys = [], adminUserId = null) {
+    supabaseCache.invalidateModules(serverId);
     const invalid = (moduleKeys || []).filter((k) => !isModuleAvailable(k));
     if (invalid.length > 0) {
       throw new Error(`Cannot enable coming soon or invalid module(s): ${invalid.join(', ')}`);
@@ -1200,9 +2675,18 @@ export const supabaseService = {
   },
 
   // Modules: Check if a specific module is enabled for a server
-  async isModuleEnabledForServer(serverId, moduleKey) {
+  async isModuleEnabledForServer(serverId, moduleKey, options = {}) {
     if (!isModuleAvailable(moduleKey)) return false;
-    const modules = await this.getServerModules(serverId);
+    const s = options?.server || options?.req?.selectedServer || options?.req?._serverRecord;
+    if (s && s.id === serverId) {
+      if (s.owner_id) return true;
+      const mods = s.modules || [MODULE_KEYS.BOM];
+      return mods.includes(moduleKey);
+    }
+    const server = await this.getServerById(serverId, options);
+    if (!server || server.is_disabled) return false;
+    if (server.owner_id) return true;
+    const modules = await this.getServerModules(serverId, options);
     return modules.includes(moduleKey);
   },
 
@@ -1254,33 +2738,57 @@ export const supabaseService = {
   },
 
   // Admin: Get Server By ID (Full Connection Parameters)
-  async getServerById(serverId) {
-    if (shouldUseInMemory()) {
-      return inMemorySupabase.getServerById(serverId);
-    }
-    if (!liveSupabase) {
-      throw new Error('Database: Supabase client is not initialized.');
+  async getServerById(serverId, options = {}) {
+    if (!serverId) return null;
+    const req = options?.req;
+    if (req) {
+      if (req.selectedServer && req.selectedServer.id === serverId) {
+        return req.selectedServer;
+      }
+      if (req._serverRecord && req._serverRecord.id === serverId) {
+        return req._serverRecord;
+      }
     }
 
-    const { data, error } = await liveSupabase
-      .from('sap_servers')
-      .select('*')
-      .eq('id', serverId)
-      .single();
+    const server = await supabaseCache.getOrFetch(
+      `server:${serverId}`,
+      async () => {
+        let s;
+        if (shouldUseInMemory()) {
+          s = inMemorySupabase.getServerById(serverId);
+        } else {
+          if (!liveSupabase) {
+            throw new Error('Database: Supabase client is not initialized.');
+          }
 
-    if (error) {
-      if (error.code === 'PGRST116') return null;
-      throw new Error(`Database error fetching server: ${error.message}`);
-    }
-    if (!data) return null;
+          // Fetch server and modules in parallel
+          const [serverRes, modules] = await Promise.all([
+            liveSupabase
+              .from('sap_servers')
+              .select('*')
+              .eq('id', serverId)
+              .single(),
+            this.getServerModules(serverId, { ...options, _skipServerLookup: true })
+          ]);
 
-    let modules = [];
-    try {
-      modules = await this.getServerModules(serverId);
-    } catch (_) {
-      modules = [MODULE_KEYS.BOM];
+          if (serverRes.error) {
+            if (serverRes.error.code === 'PGRST116') return null;
+            throw new Error(`Database error fetching server: ${serverRes.error.message}`);
+          }
+          if (!serverRes.data) return null;
+
+          s = { ...serverRes.data, modules: modules || [MODULE_KEYS.BOM] };
+        }
+        return s;
+      },
+      { ttlMs: CACHE_TTL.SERVER, allowStale: false, timeoutMs: options?.timeoutMs || DB_TIMEOUT_MS }
+    );
+
+    if (req && server) {
+      req.selectedServer = server;
+      req._serverRecord = server;
     }
-    return { ...data, modules };
+    return server;
   },
 
   // Synchronous server lookup from in-memory cache and persisted credentials
@@ -1307,6 +2815,7 @@ export const supabaseService = {
 
   // Admin: Create Server (Atomic create: server row, credentials, module rows together)
   async createServer(serverData) {
+    supabaseCache.invalidateAllServers();
     if (serverData.modules !== undefined) {
       const invalid = (serverData.modules || []).filter((k) => !isModuleAvailable(k));
       if (invalid.length > 0) {
@@ -1346,10 +2855,17 @@ export const supabaseService = {
       client: String(serverData.client || '100'),
       lang: (serverData.lang || 'EN').toUpperCase(),
       environment: env,
-      router: serverData.router || '/H/103.206.249.51/H/',
-      gwserv: serverData.gwserv || '3309',
+      router: serverData.router ? String(serverData.router).trim() : null,
+      gwserv: serverData.gwserv || null,
       sap_username: serverData.sap_username ? String(serverData.sap_username).trim() : null,
       sap_password_encrypted: encryptedPassword,
+      owner_type: serverData.owner_type || (serverData.owner_id ? 'user' : 'admin'),
+      owner_id: serverData.owner_id ?? null,
+      created_by: serverData.createdBy || serverData.created_by || null,
+      max_connections: serverData.max_connections !== undefined ? Number(serverData.max_connections) : 3,
+      per_user_limit: serverData.per_user_limit !== undefined ? Number(serverData.per_user_limit) : 2,
+      queue_timeout_ms: serverData.queue_timeout_ms !== undefined ? Number(serverData.queue_timeout_ms) : 20000,
+      rfc_call_timeout_ms: serverData.rfc_call_timeout_ms !== undefined ? Number(serverData.rfc_call_timeout_ms) : 45000,
       is_active: serverData.is_active !== undefined ? Boolean(serverData.is_active) : true
     };
 
@@ -1407,6 +2923,8 @@ export const supabaseService = {
 
   // Admin: Update Server
   async updateServer(id, serverData) {
+    supabaseCache.invalidateServer(id);
+    supabaseCache.invalidateAllServers();
     if (serverData.environment !== undefined) {
       const validEnvs = ['SANDBOX', 'DEV', 'QA', 'PROD'];
       const env = String(serverData.environment).toUpperCase();
@@ -1423,7 +2941,11 @@ export const supabaseService = {
       throw new Error('Database: Supabase client is not initialized.');
     }
 
-    const allowedFields = ['name', 'ashost', 'sysnr', 'client', 'lang', 'environment', 'router', 'gwserv', 'is_active'];
+    const allowedFields = [
+      'name', 'ashost', 'sysnr', 'client', 'lang', 'environment',
+      'router', 'gwserv', 'is_active', 'max_connections', 'per_user_limit',
+      'queue_timeout_ms', 'rfc_call_timeout_ms'
+    ];
     const updatePayload = {};
     for (const key of allowedFields) {
       if (serverData[key] !== undefined) {
@@ -1431,11 +2953,18 @@ export const supabaseService = {
         else if (key === 'client') updatePayload.client = String(serverData.client);
         else if (key === 'lang') updatePayload.lang = String(serverData.lang).toUpperCase();
         else if (key === 'is_active') updatePayload.is_active = Boolean(serverData.is_active);
-        else updatePayload[key] = serverData[key];
+        else if (['max_connections', 'per_user_limit', 'queue_timeout_ms', 'rfc_call_timeout_ms'].includes(key)) {
+          updatePayload[key] = Number(serverData[key]);
+        } else updatePayload[key] = serverData[key];
       }
     }
 
     let newEncryptedPassword;
+    if (serverData.is_disabled !== undefined) updatePayload.is_disabled = Boolean(serverData.is_disabled);
+    if (serverData.owner_id !== undefined) updatePayload.owner_id = serverData.owner_id;
+    if (serverData.owner_type !== undefined) updatePayload.owner_type = serverData.owner_type;
+    if (serverData.is_default !== undefined) updatePayload.is_default = Boolean(serverData.is_default);
+
     if (serverData.sap_username !== undefined) {
       updatePayload.sap_username = serverData.sap_username ? String(serverData.sap_username).trim() : null;
     }
@@ -1481,12 +3010,16 @@ export const supabaseService = {
 
   // Admin: Delete Server
   async deleteServer(id) {
+    supabaseCache.invalidateServer(id);
+    supabaseCache.invalidateAllServers();
     if (shouldUseInMemory()) {
       return inMemorySupabase.deleteServer(id);
     }
     if (!liveSupabase) {
       throw new Error('Database: Supabase client is not initialized.');
     }
+
+    await this.removeAllAssignmentsForServer(id);
 
     const { error } = await liveSupabase
       .from('sap_servers')
@@ -1499,7 +3032,7 @@ export const supabaseService = {
 
     inMemorySupabase.deleteServer(id);
     deletePersistedCredential(id);
-        return true;
+    return true;
   },
 
   knownMissingPermissionsColumn: false,
@@ -1694,8 +3227,95 @@ export const supabaseService = {
     return true;
   },
 
+  async getAccessibleServersForUser(userId, role, options = {}) {
+    return withDbTimeout(async () => {
+      if (shouldUseInMemory()) {
+        // Call inMemorySupabase.getServersByOwner so simulated DB hang hooks behave consistently
+        const ownedRaw = inMemorySupabase.getServersByOwner(userId);
+        const assignments = inMemorySupabase.getAssignmentsByUser(userId);
+        const assignMap = new Map(assignments.map((a) => [a.server_id, a]));
+        const userRec = (inMemorySupabase.users || []).find((u) => u.id === userId);
+        const defaultServerId = userRec?.default_server_id || null;
+
+        const mapById = new Map();
+        for (const s of (ownedRaw || [])) {
+          const isAdminSrv = s.owner_type === 'admin';
+          if (isAdminSrv && role !== 'admin' && !assignMap.has(s.id)) continue;
+          mapById.set(s.id, { server: s, assignment: assignMap.get(s.id) || null });
+        }
+
+        if (role === 'admin') {
+          for (const s of inMemorySupabase.getAdminManagedServers()) {
+            if (!mapById.has(s.id)) {
+              mapById.set(s.id, { server: s, assignment: assignMap.get(s.id) || null });
+            }
+          }
+        }
+
+        for (const a of assignments) {
+          if (!mapById.has(a.server_id)) {
+            const s = inMemorySupabase.getServerById(a.server_id);
+            if (s && s.owner_type === 'admin') {
+              mapById.set(s.id, { server: s, assignment: a });
+            }
+          }
+        }
+
+        return {
+          entries: Array.from(mapById.values()),
+          defaultServerId
+        };
+      }
+
+      if (!liveSupabase) return { entries: [], defaultServerId: null };
+
+      const [owned, assignments, userRes, adminServers] = await Promise.all([
+        this.getServersByOwner(userId, options),
+        this.getAssignmentsByUser(userId, options),
+        liveSupabase.from('users').select('default_server_id').eq('id', userId).maybeSingle(),
+        role === 'admin' ? this.getAdminManagedServers(options) : Promise.resolve([])
+      ]);
+
+      const assignMap = new Map((assignments || []).map((a) => [a.server_id, a]));
+      const defaultServerId = userRes?.data?.default_server_id || null;
+      const mapById = new Map();
+
+      for (const s of (owned || [])) {
+        const isAdminSrv = s.owner_type === 'admin';
+        if (isAdminSrv && role !== 'admin' && !assignMap.has(s.id)) continue;
+        mapById.set(s.id, { server: s, assignment: assignMap.get(s.id) || null });
+      }
+      for (const s of (adminServers || [])) {
+        if (!mapById.has(s.id)) {
+          mapById.set(s.id, { server: s, assignment: assignMap.get(s.id) || null });
+        }
+      }
+
+      const missingIds = (assignments || [])
+        .map((a) => a.server_id)
+        .filter((sid) => !mapById.has(sid));
+
+      if (missingIds.length > 0) {
+        const { data: assignedServers } = await liveSupabase
+          .from('sap_servers')
+          .select('*')
+          .in('id', missingIds)
+          .eq('owner_type', 'admin');
+        for (const s of (assignedServers || [])) {
+          mapById.set(s.id, { server: s, assignment: assignMap.get(s.id) || null });
+        }
+      }
+
+      return {
+        entries: Array.from(mapById.values()),
+        defaultServerId
+      };
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getAccessibleServersForUser(${userId})`);
+  },
+
   // User: Get Permitted Servers (Dual-State Resilient)
-  async getAvailableServersForUser(userId, role) {
+  async getAvailableServersForUser(userId, role, options = {}) {
+    return withDbTimeout(async () => {
     if (shouldUseInMemory()) {
       if (this.simulateMissingPermissionsColumn && role !== 'admin') {
         const userPerms = inMemorySupabase.permissions.filter((p) => p.user_id === userId);
@@ -1713,10 +3333,10 @@ export const supabaseService = {
               has_password: hasPassword,
               credentials_status: (s.sap_username && hasPassword) ? 'saved' : 'not_set',
               is_active: s.is_active,
-        max_connections: s.max_connections !== undefined ? s.max_connections : 3,
-        per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
-        queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
-        rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
+              max_connections: s.max_connections !== undefined ? s.max_connections : 3,
+              per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
+              queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
+              rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
               permissions: [...ALL_BOM_APPS]
             };
           });
@@ -1727,117 +3347,47 @@ export const supabaseService = {
       throw new Error('Database: Supabase client is not initialized.');
     }
 
-    if (role === 'admin') {
-      const { data, error } = await liveSupabase
-        .from('sap_servers')
-        .select('*')
-        .eq('is_active', true)
-        .order('name');
+    const { entries, defaultServerId } = await this.getAccessibleServersForUser(userId, role, options);
+    const activeEntries = entries.filter(({ server: s }) => s && s.is_active !== false && !s.is_disabled);
+    const resolvedDefaultId = (defaultServerId && activeEntries.some(({ server: s }) => s.id === defaultServerId))
+      ? defaultServerId
+      : (activeEntries.find(({ server: s, assignment: a }) => (s.owner_type === 'admin' ? a?.is_default : s.is_default))?.server?.id || activeEntries[0]?.server?.id || null);
 
-      if (error) {
-        throw new Error(`Database error fetching servers: ${error.message}`);
-      }
-
-      return (data || []).map((s) => {
-        const hasPass = Boolean(s.sap_password_encrypted);
-        return {
-          id: s.id,
-          name: s.name,
-          environment: s.environment,
-          created_at: s.created_at,
-          is_active: s.is_active,
+    return activeEntries.map(({ server: s, assignment }) => {
+      const hasPass = Boolean(s.sap_password_encrypted);
+      const isAdminSrv = s.owner_type === 'admin';
+      const isAssigned = isAdminSrv && Boolean(assignment);
+      return {
+        id: s.id,
+        name: s.name,
+        ashost: s.ashost,
+        sysnr: s.sysnr,
+        client: s.client,
+        environment: s.environment,
+        type: s.type || s.environment || 'Sandbox',
+        owner_id: s.owner_id,
+        owner_type: isAdminSrv ? 'admin' : 'user',
+        assigned_by_admin: isAssigned,
+        is_default: s.id === resolvedDefaultId,
+        is_disabled: Boolean(s.is_disabled),
+        created_at: s.created_at,
+        is_active: s.is_active,
         max_connections: s.max_connections !== undefined ? s.max_connections : 3,
         per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
         queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
         rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
-          sap_username: s.sap_username,
-          has_password: hasPass,
-          credentials_status: (s.sap_username && hasPass) ? 'saved' : 'not_set',
-          permissions: [...ALL_BOM_APPS]
-        };
-      });
-    }
-
-    let data;
-    let error;
-
-    if (!this.knownMissingPermissionsColumn) {
-      const res = await liveSupabase
-        .from('user_server_permissions')
-        .select(`
-          permissions,
-          sap_servers (*)
-        `)
-        .eq('user_id', userId);
-      data = res.data;
-      error = res.error;
-    }
-
-    if (this.knownMissingPermissionsColumn || (error && isMissingPermissionsColumn(error))) {
-      this.knownMissingPermissionsColumn = true;
-      console.warn('[Database] permissions column missing in getAvailableServersForUser. Falling back to legacy query.');
-      const res = await liveSupabase
-        .from('user_server_permissions')
-        .select(`
-          sap_servers (*)
-        `)
-        .eq('user_id', userId);
-
-      if (res.error) {
-        throw new Error(`Database error fetching permitted servers: ${res.error.message}`);
-      }
-
-      return (res.data || [])
-        .filter((item) => item.sap_servers && item.sap_servers.is_active)
-        .map((item) => {
-          const s = item.sap_servers;
-          const hasPass = Boolean(s.sap_password_encrypted);
-          return {
-            id: s.id,
-            name: s.name,
-            environment: s.environment,
-            created_at: s.created_at,
-            is_active: s.is_active,
-        max_connections: s.max_connections !== undefined ? s.max_connections : 3,
-        per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
-        queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
-        rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
-            sap_username: maskSapUsername(s.sap_username),
-            has_password: hasPass,
-            credentials_status: (s.sap_username && hasPass) ? 'saved' : 'not_set',
-            permissions: [...ALL_BOM_APPS]
-          };
-        });
-    }
-
-    if (error) {
-      throw new Error(`Database error fetching permitted servers: ${error.message}`);
-    }
-
-    return (data || [])
-      .filter((item) => item.sap_servers && item.sap_servers.is_active)
-      .map((item) => {
-        const s = item.sap_servers;
-        const hasPass = Boolean(s.sap_password_encrypted);
-        return {
-          id: s.id,
-          name: s.name,
-          environment: s.environment,
-          is_active: s.is_active,
-        max_connections: s.max_connections !== undefined ? s.max_connections : 3,
-        per_user_limit: s.per_user_limit !== undefined ? s.per_user_limit : 2,
-        queue_timeout_ms: s.queue_timeout_ms !== undefined ? s.queue_timeout_ms : 20000,
-        rfc_call_timeout_ms: s.rfc_call_timeout_ms !== undefined ? s.rfc_call_timeout_ms : 45000,
-          sap_username: maskSapUsername(s.sap_username),
-          has_password: hasPass,
-          credentials_status: (s.sap_username && hasPass) ? 'saved' : 'not_set',
-          permissions: normalizePermissions(item.permissions || [])
-        };
-      });
+        sap_username: s.sap_username || null,
+        has_password: hasPass,
+        credentials_status: (s.sap_username && hasPass) ? 'saved' : 'not_set',
+        permissions: [...ALL_BOM_APPS]
+      };
+    });
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase getAvailableServersForUser(${userId})`);
   },
 
   // Security: Check Per-Server Access on Request (Dual-State Resilient)
-  async checkUserServerAccess(userId, serverId, role) {
+  async checkUserServerAccess(userId, serverId, role, options = {}) {
+    return withDbTimeout(async () => {
     if (shouldUseInMemory()) {
       if (this.simulateMissingPermissionsColumn && role !== 'admin') {
         const server = inMemorySupabase.servers.find((s) => s.id === serverId && s.is_active);
@@ -1856,56 +3406,28 @@ export const supabaseService = {
       throw new Error('Database: Supabase client is not initialized.');
     }
 
-    const server = await this.getServerById(serverId);
-    if (!server || !server.is_active) {
-      return { permitted: false, reason: 'Access denied: Server not found or inactive', server: null, permissions: [] };
+    const server = await this.getServerById(serverId, options);
+    if (!server || server.is_disabled) {
+      return { permitted: false, reason: 'Access denied: Server not found or disabled', server: null, permissions: [] };
     }
-    if (role === 'admin') {
+
+    if (server.owner_type === 'admin') {
+      if (role === 'admin' || (server.owner_id && server.owner_id === userId)) {
+        return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
+      }
+      const assigned = await this.isUserAssignedToServer(userId, serverId, options);
+      if (assigned) {
+        return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
+      }
+      return { permitted: false, reason: 'Access denied: This server is not assigned to you.', server: null, permissions: [] };
+    }
+
+    if (server.owner_id && server.owner_id === userId) {
       return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
     }
 
-    let perm;
-    let error;
-
-    if (!this.knownMissingPermissionsColumn) {
-      const res = await liveSupabase
-        .from('user_server_permissions')
-        .select('id, permissions')
-        .eq('user_id', userId)
-        .eq('server_id', serverId)
-        .single();
-      perm = res.data;
-      error = res.error;
-    }
-
-    if (this.knownMissingPermissionsColumn || (error && isMissingPermissionsColumn(error))) {
-      this.knownMissingPermissionsColumn = true;
-      console.warn('[Database] permissions column missing in checkUserServerAccess. Falling back to legacy query.');
-      const res = await liveSupabase
-        .from('user_server_permissions')
-        .select('id')
-        .eq('user_id', userId)
-        .eq('server_id', serverId)
-        .single();
-
-      if (res.error && res.error.code !== 'PGRST116') {
-        throw new Error(`Database error verifying user server access: ${res.error.message}`);
-      }
-
-      if (!res.data) {
-        return { permitted: false, reason: 'Access denied: No permission granted for this server', server: null, permissions: [] };
-      }
-      return { permitted: true, server, permissions: [...ALL_BOM_APPS] };
-    }
-
-    if (error && error.code !== 'PGRST116') {
-      throw new Error(`Database error verifying user server access: ${error.message}`);
-    }
-
-    if (!perm) {
-      return { permitted: false, reason: 'Access denied: No permission granted for this server', server: null, permissions: [] };
-    }
-    return { permitted: true, server, permissions: normalizePermissions(perm.permissions || []) };
+    return { permitted: false, reason: 'Access denied: No permission granted for this server', server: null, permissions: [] };
+    }, options?.timeoutMs || DB_TIMEOUT_MS, `Supabase checkUserServerAccess(${userId}, ${serverId})`);
   },
 
   // Audit: Persist audit log entry if table configured, no silent swallow

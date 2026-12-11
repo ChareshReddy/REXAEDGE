@@ -94,18 +94,16 @@ test.describe('Delete BOM Confirmation and Popup Header Colors', () => {
         });
       });
 
-      // Mock chat API action for delete proposal
-      await page.route('**/api/chat', async (route) => {
-        const req = route.request();
-        let body = {};
-        try { body = req.postDataJSON() || {}; } catch (_) {}
-
+      // Mock the delete proposal (preview)
+      await page.route('**/api/bom/delete/preview', async (route) => {
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            reply: 'Confirm permanent deletion of BOM for A1BH0214C.',
+            success: true,
+            message: 'Confirm permanent deletion of BOM for A1BH0214C.',
             proposedAction: {
+              payload: { material: 'A1BH0214C', plant: '1010', alternativeBom: '01', bomUsage: '1' },
               actionId: 'act_del_123',
               type: 'delete_bom',
               entityKey: 'bom',

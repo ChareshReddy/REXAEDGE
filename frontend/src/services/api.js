@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { readableMessage } from '../utils/readableMessage.js';
 
 // Create Axios client with credentials included for HttpOnly cookie persistence
 const apiClient = axios.create({
@@ -16,6 +17,36 @@ const apiClient = axios.create({
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
+    const status = error.response?.status;
+    const data = error.response?.data;
+    const url = String(error.config?.url || '');
+    const isAuthCall = /\/auth\/(login|logout|me)\b/.test(url);
+
+    // Session ended and could not be renewed: let the app sign out with a clear message
+    const sessionEnded = status === 401 && !isAuthCall && (
+      ['SESSION_EXPIRED', 'AUTH_REQUIRED'].includes(data?.code) ||
+      /authentication required|session (expired|has expired)|invalid jwt|jwt expired|token is expired/i.test(String(data?.error || data?.message || ''))
+    );
+    if (sessionEnded && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('auth:session-expired'));
+    }
+
+    // Screens often show error.message directly: make it a sentence a user can act on,
+    // never "Request failed with status code 401" or a raw token error.
+    // (Only when the server answered: network/timeout checks elsewhere read the raw message.)
+    if (error.response) {
+      const serverText = data && typeof data === 'object' ? (data.message || (typeof data.error === 'string' ? data.error : '')) : '';
+      error.message = readableMessage(serverText || error.message);
+    }
+
+    if (status === 404 && data?.code === 'SERVER_NOT_FOUND' && !isAuthCall && !url.includes('/servers')) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sap:server-access-lost', {
+          detail: { serverId: error.config?.headers?.['x-sap-server-id'] || null }
+        }));
+      }
+    }
+
     if (error.response?.data?.code === 'SAP_UNREACHABLE') {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
@@ -93,7 +124,7 @@ export function prefetchPlants(serverId) {
 export function getPrefetchedPlants(serverId) {
   const targetServerId =
     serverId ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('selected_server_id') : null) ||
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('selected_server_id') : null) ||
     'default';
   return globalPlantCache.get(targetServerId) || null;
 }
@@ -101,7 +132,7 @@ export function getPrefetchedPlants(serverId) {
 export function getActivePlantPrefetchPromise(serverId) {
   const targetServerId =
     serverId ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('selected_server_id') : null) ||
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('selected_server_id') : null) ||
     'default';
   if (lastPrefetchedServerId === targetServerId && activePlantPrefetch) {
     return activePlantPrefetch;
@@ -110,15 +141,15 @@ export function getActivePlantPrefetchPromise(serverId) {
 }
 
 /**
- * Updates x-server-id header and synchronizes with localStorage
+ * Updates x-sap-server-id header and synchronizes with per-tab sessionStorage
  */
 export function setSelectedServerHeader(serverId) {
   if (serverId) {
-    try { localStorage.setItem('selected_server_id', serverId); } catch (_) {}
-    apiClient.defaults.headers.common['x-server-id'] = serverId;
+    try { sessionStorage.setItem('selected_server_id', serverId); } catch (_) {}
+    apiClient.defaults.headers.common['x-sap-server-id'] = serverId;
   } else {
-    try { localStorage.removeItem('selected_server_id'); } catch (_) {}
-    delete apiClient.defaults.headers.common['x-server-id'];
+    try { sessionStorage.removeItem('selected_server_id'); } catch (_) {}
+    delete apiClient.defaults.headers.common['x-sap-server-id'];
   }
 
   // Trigger non-blocking background prefetch for the newly selected server
@@ -131,17 +162,30 @@ export function setSelectedServerHeader(serverId) {
   }
 }
 
-// Restore saved session token and server ID on startup
+// Restore saved session token and per-tab server ID on startup
 try {
   const savedToken = localStorage.getItem('sb_token');
   if (savedToken) {
     apiClient.defaults.headers.common['Authorization'] = `Bearer ${savedToken}`;
   }
-  const savedServerId = localStorage.getItem('selected_server_id');
+  const savedServerId = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('selected_server_id') : null;
   if (savedServerId) {
-    apiClient.defaults.headers.common['x-server-id'] = savedServerId;
+    apiClient.defaults.headers.common['x-sap-server-id'] = savedServerId;
   }
 } catch (_) {}
+
+// Request interceptor to ensure current tab's sessionStorage serverId is always sent
+apiClient.interceptors.request.use((config) => {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const tabServerId = sessionStorage.getItem('selected_server_id');
+      if (tabServerId) {
+        config.headers['x-sap-server-id'] = tabServerId;
+      }
+    }
+  } catch (_) {}
+  return config;
+});
 
 /**
  * Evaluates whether a login failure is safely retryable (infrastructure/network failure).
@@ -288,49 +332,6 @@ export async function getBusinessPartners(options = {}) {
 }
 
 /**
- * Sends user prompt and prior history to the conversational AI endpoint.
- * Returns { reply: string, data: array | null, proposedAction: object | null, entityKey?: string }
- * 
- * @param {string} message
- * @param {Array} [history]
- * @param {string} [systemKey='DEV']
- */
-export async function sendChatMessage(message, history = [], systemKey = 'DEV', extra = {}, config = {}) {
-  const response = await apiClient.post('/chat', { message, history, systemKey, ...extra }, config);
-  return response.data;
-}
-
-/**
- * Confirms and executes a proposed write action by its unique actionId.
- * Supports optional business reason and PROD double-confirmation.
- * @param {string} actionId
- * @param {object} [options]
- * @param {string} [options.reason]
- * @param {string} [options.prodConfirmation]
- * @param {string} [options.systemKey]
- * @param {boolean} [options.copySubBoms]
- */
-export async function confirmChatAction(actionId, { reason, prodConfirmation, systemKey, copySubBoms } = {}) {
-  const response = await apiClient.post('/chat', {
-    confirmAction: actionId,
-    reason: reason || undefined,
-    prodConfirmation: prodConfirmation || undefined,
-    systemKey: systemKey || undefined,
-    copySubBoms: copySubBoms !== undefined ? copySubBoms : undefined
-  });
-  return response.data;
-}
-
-/**
- * Cancels a proposed write action.
- * @param {string} actionId
- */
-export async function cancelChatAction(actionId) {
-  const response = await apiClient.post('/chat', { cancelAction: actionId });
-  return response.data;
-}
-
-/**
  * Fetches available SAP system environments (DEV, QA, PROD).
  */
 export async function getSystems() {
@@ -437,6 +438,15 @@ export async function createSingleBom(payload) {
 }
 
 /**
+ * Changes an existing BOM in SAP via CSAP_MAT_BOM_MAINTAIN.
+ * @param {object} payload { material, plant, bomUsage, alternativeBom, changeNo, validFrom, header, items }
+ */
+export async function changeBom(payload) {
+  const response = await apiClient.post('/bom/change', payload);
+  return response.data;
+}
+
+/**
  * Executes sequential bulk creation of BOMs in SAP.
  * @param {object} payload { boms: Array, fileName?: string, confirmText?: string, reason?: string }
  */
@@ -483,6 +493,23 @@ export async function getActiveBomJob(serverId) {
 }
 
 /**
+ * Short list of the user's recent bulk BOM jobs on the selected server (no per-row results).
+ */
+export async function getRecentBomJobs(limit = 5, config = {}) {
+  const response = await apiClient.get('/bom/jobs', { params: { summary: '1', limit }, ...config });
+  return response.data?.jobs || [];
+}
+
+/**
+ * The signed-in user's own activity trail (audit log), newest first.
+ * @param {{ page?: number, pageSize?: number, status?: string, feature?: string, q?: string, startDate?: string, endDate?: string }} params
+ */
+export async function getMyActivity(params = {}, config = {}) {
+  const response = await apiClient.get('/me/activity', { params, ...config });
+  return response.data;
+}
+
+/**
  * Downloads the official Excel template for Create BOM (Bulk).
  */
 export async function downloadCreateBomTemplate() {
@@ -505,8 +532,8 @@ export async function downloadCreateBomTemplate() {
  * @returns {Promise<{ connected: boolean, status: string, system?: string, client?: string, user?: string, message?: string, code?: string, selectedSessionId?: string, sessions?: Array<object> }>}
  */
 export async function getSapSessionStatus(serverId) {
-  const sid = serverId || (typeof localStorage !== 'undefined' ? localStorage.getItem('selected_server_id') : null);
-  const config = sid ? { params: { serverId: sid }, headers: { 'x-server-id': sid } } : {};
+  const sid = serverId || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('selected_server_id') : null);
+  const config = sid ? { params: { serverId: sid }, headers: { 'x-sap-server-id': sid } } : {};
   const response = await apiClient.get('/sap/session-status', config);
   return response.data;
 }
@@ -517,8 +544,8 @@ export async function getSapSessionStatus(serverId) {
  * @returns {Promise<{ success: boolean, selectedSessionId: string|null, selectedUser: string|null, sessions: Array<object>, status?: string, connected?: boolean }>}
  */
 export async function getSapSessions(serverId) {
-  const sid = serverId || (typeof localStorage !== 'undefined' ? localStorage.getItem('selected_server_id') : null);
-  const config = sid ? { params: { serverId: sid }, headers: { 'x-server-id': sid } } : {};
+  const sid = serverId || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('selected_server_id') : null);
+  const config = sid ? { params: { serverId: sid }, headers: { 'x-sap-server-id': sid } } : {};
   const response = await apiClient.get('/sap/sessions', config);
   return response.data;
 }
@@ -530,6 +557,117 @@ export async function getSapSessions(serverId) {
  */
 export async function selectSapSession(sessionId) {
   const response = await apiClient.post('/sap/sessions/select', { sessionId });
+  return response.data;
+}
+
+/**
+ * Fast lightweight lookup of BOM alternatives via MAST + STKO (no component reads).
+ * @param {object} params { material, plant, bomUsage }
+ * @returns {Promise<{ success: boolean, bomExists?: boolean, material: string, plant: string, bomUsage: string, alternatives: Array, availableAlternatives: string[] }>}
+ */
+export async function getBomAlternatives(params) {
+  const response = await apiClient.post('/bom/alternatives', params);
+  return response.data;
+}
+
+/**
+ * Validates a single Copy BOM (multi-level simulation) and returns the proposal for review.
+ * Nothing is written to SAP. @param {object} formData Copy BOM form values
+ */
+export async function previewCopyBom(formData, config = {}) {
+  const response = await apiClient.post('/bom/copy/preview', formData, config);
+  return response.data;
+}
+
+/**
+ * Runs a reviewed Copy BOM. Takes the BOM lock and is recorded in the activity log.
+ * @param {object} payload { sourceMaterial, sourcePlant, targetMaterial, targetPlant, bomUsage, sourceAlternative, targetAlternative }
+ */
+export async function copyBom(payload, config = {}) {
+  const response = await apiClient.post('/bom/copy', payload, config);
+  return response.data;
+}
+
+/**
+ * Read-only Fashion variant (size/colour deviation) rows of one BOM alternative.
+ * @param {object} params { material, plant, bomUsage, alternativeBom }
+ * @returns {Promise<{ isFashion: boolean|null, count: number, rows: Array<object> }>}
+ */
+export async function getBomVariants(params, config = {}) {
+  const response = await apiClient.post('/bom/variants', params, config);
+  return response.data;
+}
+
+/**
+ * Cheap check returning variant item counts per POSNR for a BOM alternative.
+ * @param {object} params { material, plant, bomUsage, alternativeBom }
+ * @returns {Promise<{ isFashion: boolean, hasVariants: boolean, totalCount: number, itemCounts: object }>}
+ */
+export async function getItemVariantCounts(params, config = {}) {
+  const response = await apiClient.post('/bom/variants/item-counts', params, config);
+  return response.data;
+}
+
+/**
+ * Whether the selected server is a SAP Fashion system (has variant data).
+ * @returns {Promise<{ isFashion: boolean|null, canCopyVariants: boolean, reason: string }>}
+ */
+export async function getVariantCapability(config = {}) {
+  const response = await apiClient.get('/bom/variant-capability', config);
+  return response.data;
+}
+
+/**
+ * Check whether the server supports variants and the header material has variants in SAP.
+ * @param {object} params { material, plant }
+ */
+export async function checkHeaderVariants(params, config = {}) {
+  const response = await apiClient.post('/bom/variants/header-check', params, config);
+  return response.data;
+}
+
+/**
+ * Deviation quantity matrix of one BOM item (component variants × header variants).
+ * @param {object} params { material, plant, bomUsage, alternativeBom, item, component }
+ */
+export async function getVariantMatrix(params, config = {}) {
+  const response = await apiClient.post('/bom/variants/matrix', params, config);
+  return response.data;
+}
+
+/**
+ * Test validation of variant deviation edits (IV_TEST='X' per item).
+ * @param {object} params { material, plant, bomUsage, alternativeBom, items }
+ */
+export async function validateBomVariants(params, config = {}) {
+  const response = await apiClient.post('/bom/variants/validate', params, config);
+  return response.data;
+}
+
+/**
+ * Save variant deviation quantities to SAP.
+ * @param {object} params { material, plant, bomUsage, alternativeBom, items }
+ */
+export async function saveBomVariants(params, config = {}) {
+  const response = await apiClient.post('/bom/variants/save', params, config);
+  return response.data;
+}
+
+/**
+ * Checks the BOM exists and returns the delete proposal for review.
+ * @param {object} params { material, plant, bomUsage, alternativeBom }
+ */
+export async function previewDeleteBom(params, config = {}) {
+  const response = await apiClient.post('/bom/delete/preview', params, config);
+  return response.data;
+}
+
+/**
+ * Deletes a reviewed BOM in SAP. Takes the BOM lock and is recorded in the activity log.
+ * @param {object} params { material, plant, bomUsage, alternativeBom }
+ */
+export async function deleteBom(params, config = {}) {
+  const response = await apiClient.post('/bom/delete', params, config);
   return response.data;
 }
 
@@ -561,11 +699,15 @@ export async function verifyCopiedBom(params) {
 }
 
 /**
- * Retrieves list of active SAP servers the logged-in user is permitted to access.
+ * Retrieves list of active SAP servers for the logged-in user.
  */
 export async function getAvailableServers() {
-  const response = await apiClient.get('/servers/available');
-  return response.data?.servers || [];
+  const response = await apiClient.get('/servers');
+  const userServers = response.data?.servers ?? response.data;
+  if (Array.isArray(userServers)) {
+    return userServers;
+  }
+  return [];
 }
 
 /**
@@ -611,13 +753,42 @@ export async function getAdminServers() {
   return response.data?.servers || [];
 }
 
+export async function getAdminServersOverview() {
+  const response = await apiClient.get('/admin/servers');
+  return {
+    servers: response.data?.servers || [],
+    userServerCounts: response.data?.user_server_counts || []
+  };
+}
+
 export async function createAdminServer(serverData) {
   const response = await apiClient.post('/admin/servers', serverData);
-  return response.data;
+  return response.data?.server || response.data;
 }
 
 export async function updateAdminServer(id, serverData) {
   const response = await apiClient.put(`/admin/servers/${id}`, serverData);
+  return response.data?.server || response.data;
+}
+
+export async function testAdminServerConnection(serverConfig, id = null) {
+  const url = id ? `/admin/servers/${id}/test` : '/admin/servers/test-connection';
+  const response = await apiClient.post(url, serverConfig);
+  return response.data;
+}
+
+export async function getAdminServerAssignments(serverId) {
+  const response = await apiClient.get(`/admin/servers/${serverId}/assignments`);
+  return response.data?.assigned_users || [];
+}
+
+export async function saveAdminServerAssignments(serverId, userIds) {
+  const response = await apiClient.put(`/admin/servers/${serverId}/assignments`, { user_ids: userIds });
+  return response.data;
+}
+
+export async function revokeAdminServerAssignment(serverId, userId) {
+  const response = await apiClient.delete(`/admin/servers/${serverId}/assignments/${userId}`);
   return response.data;
 }
 
@@ -633,6 +804,16 @@ export async function getAdminPoolStats() {
 
 export async function deleteAdminServer(id) {
   const response = await apiClient.delete(`/admin/servers/${id}`);
+  return response.data;
+}
+
+export async function adminUpdateServerStatus(id, is_disabled) {
+  const response = await apiClient.patch(`/admin/servers/${id}/status`, { is_disabled });
+  return response.data;
+}
+
+export async function adminAssignServerOwner(id, owner_id) {
+  const response = await apiClient.patch(`/admin/servers/${id}/owner`, { owner_id });
   return response.data;
 }
 
@@ -673,6 +854,47 @@ export async function adminSetUserPassword(userId, password, confirmPassword) {
     password,
     confirmPassword
   });
+  return response.data;
+}
+
+/**
+ * Resets a user's password, sets must_change_password=true, and returns temporary password.
+ */
+export async function adminResetUserPassword(userId) {
+  const response = await apiClient.post(`/admin/users/${userId}/reset-password`, {});
+  return response.data;
+}
+
+/**
+ * Disables or enables a user account (Admin only).
+ */
+export async function adminUpdateUserStatus(userId, isDisabled) {
+  const response = await apiClient.patch(`/admin/users/${userId}/status`, { isDisabled });
+  return response.data;
+}
+
+/**
+ * Retrieves the global server allowlist rules (Admin only).
+ */
+export async function adminGetAllowlist() {
+  const response = await apiClient.get('/admin/allowlist');
+  const raw = response.data?.allowlist ?? response.data;
+  return Array.isArray(raw) ? raw : [];
+}
+
+/**
+ * Adds a new server allowlist rule (Admin only).
+ */
+export async function adminAddAllowlist(entry) {
+  const response = await apiClient.post('/admin/allowlist', entry);
+  return response.data?.entry ?? response.data;
+}
+
+/**
+ * Deletes a server allowlist rule (Admin only).
+ */
+export async function adminDeleteAllowlist(id) {
+  const response = await apiClient.delete(`/admin/allowlist/${id}`);
   return response.data;
 }
 
@@ -746,6 +968,32 @@ export async function getBomUsages({ lang, refresh } = {}, options = {}) {
   const config = { params };
   if (options?.signal) config.signal = options.signal;
   const response = await apiClient.get('/bom-usages', config);
+  return response.data;
+}
+
+/**
+ * Fetch BOM statuses (T415S / T415T) with caching and language support.
+ */
+export async function getBomStatuses({ lang, refresh } = {}, options = {}) {
+  const params = {};
+  if (lang) params.lang = lang;
+  if (refresh) params.refresh = refresh;
+  const config = { params };
+  if (options?.signal) config.signal = options.signal;
+  const response = await apiClient.get('/bom-statuses', config);
+  return response.data;
+}
+
+/**
+ * Fetch BOM item categories (T418 / T418T) with caching and language support.
+ */
+export async function getBomItemCategories({ lang, refresh } = {}, options = {}) {
+  const params = {};
+  if (lang) params.lang = lang;
+  if (refresh) params.refresh = refresh;
+  const config = { params };
+  if (options?.signal) config.signal = options.signal;
+  const response = await apiClient.get('/bom-item-categories', config);
   return response.data;
 }
 
@@ -832,6 +1080,41 @@ export async function reportClientError(errorData = {}) {
     console.warn('[reportClientError] Failed to report error to server:', err.message);
     return null;
   }
+}
+
+// ============================================================================
+// My SAP Servers (Owner-Scoped)
+// ============================================================================
+
+export async function getMyServers() {
+  const response = await apiClient.get('/servers');
+  return response.data?.servers || [];
+}
+
+export async function createMyServer(serverData) {
+  const response = await apiClient.post('/servers', serverData);
+  return response.data?.server;
+}
+
+export async function updateMyServer(id, serverData) {
+  const response = await apiClient.put(`/servers/${id}`, serverData);
+  return response.data?.server;
+}
+
+export async function deleteMyServer(id) {
+  const response = await apiClient.delete(`/servers/${id}`);
+  return response.data;
+}
+
+export async function setMyDefaultServer(id) {
+  const response = await apiClient.post(`/servers/${id}/default`);
+  return response.data?.server;
+}
+
+export async function testServerConnection(serverConfig, id = null) {
+  const url = id ? `/servers/${id}/test` : '/servers/test-connection';
+  const response = await apiClient.post(url, serverConfig);
+  return response.data;
 }
 
 export default apiClient;

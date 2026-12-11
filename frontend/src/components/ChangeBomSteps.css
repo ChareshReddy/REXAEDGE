@@ -1,0 +1,174 @@
+/* ============================================================================
+   CHANGE BOM MULTI-STEP REVIEW & RESULT — Scoped Styles (.rx-chg-*)
+   Uses strictly design tokens from ../tokens.css; zero bare element selectors.
+   ============================================================================ */
+
+.rx-chg-plan-box {
+  background-color: var(--color-info-bg);
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-12) var(--space-14);
+}
+
+.rx-chg-plan-title {
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+  margin: 0 0 var(--space-8) 0;
+}
+
+.rx-chg-plan-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.rx-chg-plan-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-normal);
+  color: var(--color-text);
+}
+
+.rx-chg-plan-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-20);
+  height: var(--space-20);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-badge);
+  background-color: var(--color-navy-900);
+  color: var(--color-text-inverse);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  flex-shrink: 0;
+}
+
+.rx-chg-partial-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-16) var(--space-20);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-warning-bg);
+  border: 1px solid var(--color-warning-border);
+  color: var(--color-warning-strong);
+  margin-bottom: var(--space-20);
+}
+
+.rx-chg-partial-title {
+  margin: 0;
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-warning-strong);
+}
+
+.rx-chg-partial-msg {
+  margin: var(--space-4) 0 0 0;
+  font-size: var(--font-size-13);
+  color: var(--color-text);
+}
+
+.rx-chg-steps-section {
+  margin-bottom: var(--space-24);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  overflow: hidden;
+}
+
+.rx-chg-steps-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-14);
+  background-color: var(--color-blue-50);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rx-chg-steps-heading {
+  margin: 0;
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+}
+
+.rx-chg-steps-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.rx-chg-steps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-12);
+}
+
+.rx-chg-steps-th {
+  text-align: left;
+  padding: var(--space-8) var(--space-12);
+  background-color: var(--color-surface-subtle);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.rx-chg-steps-td {
+  padding: var(--space-10) var(--space-12);
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text);
+  vertical-align: top;
+}
+
+.rx-chg-step-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-badge);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.rx-chg-step-badge-saved {
+  background-color: var(--color-success-bg);
+  color: var(--color-success-strong);
+  border: 1px solid var(--color-success-border);
+}
+
+.rx-chg-step-badge-failed {
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+}
+
+.rx-chg-step-badge-notrun {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+}
+
+.rx-chg-retry-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-14);
+  background-color: var(--color-surface-subtle);
+  border-top: 1px solid var(--color-border);
+}
+
+.rx-chg-retry-hint {
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+}

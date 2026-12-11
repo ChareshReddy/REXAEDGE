@@ -81,19 +81,93 @@ export function toFriendlyError(err, options = {}) {
 
   const textLower = rawText.toLowerCase();
 
+  // 0a. SAP Incompatible RFC call (SAP Note 2295840 / CSAP_MAT_BOM_MAINTAIN blocked)
+  const isIncompatibleCall =
+    textLower.includes('incompatible call rejected') ||
+    textLower.includes('2295840') ||
+    textLower.includes('called incompatible function') ||
+    textLower.includes('incompatible function') ||
+    textLower.includes('incompatible call') ||
+    errCode === 'SAP_INCOMPATIBLE_CALL';
+
+  if (isIncompatibleCall) {
+    return {
+      code: 'SAP_NOT_AVAILABLE',
+      title: 'Action not allowed in SAP',
+      message: 'Your SAP system does not allow Change BOM from RexaEdge yet. Ask your SAP team to enable it.',
+      hint: 'Your SAP system has blocked this function module (SAP note 2295840). Ask your SAP team to enable it or configure a wrapper function in SAP_BOM_CHANGE_FUNCTION.',
+      retryable: false
+    };
+  }
+
+  // 0a2. SAP RFC Interface Parameter Mismatch (e.g. field 'UPDATE' not found)
+  // Matched narrowly: a loose "field … not found" check also caught ordinary
+  // business errors (e.g. "Field MATNR: material 123 not found") and reported
+  // them as a non-retryable SAP interface problem.
+  const isInterfaceParameterError =
+    errCode === 'RFC_INVALID_PARAMETER' ||
+    /\bfield\s+['"][^'"]+['"]\s+not found\b/.test(textLower) ||
+    /\bparameter\s+['"]?[\w/]+['"]?\s+not found in (?:the )?(?:function )?interface\b/.test(textLower) ||
+    textLower.includes('not found in the interface');
+
+  if (isInterfaceParameterError) {
+    return {
+      code: 'SAP_NOT_AVAILABLE',
+      title: 'Action not supported in SAP',
+      message: 'Your SAP system interface does not support this change option. Please contact your SAP administrator.',
+      hint: 'The RFC function module parameters on this SAP system do not match the expected interface.',
+      retryable: false
+    };
+  }
+
+  // 0a3. SAP CS02 Dynpro Processing Error (SUBRC 1001)
+  const isSubrc1001Error =
+    err?.subrc === 1001 ||
+    textLower.includes('subrc 1001') ||
+    textLower.includes('could not process the change screens') ||
+    (errCode === 'RFC_CHANGE_TRANSACTION_ERROR' && textLower.includes('1001'));
+
+  if (isSubrc1001Error) {
+    return {
+      code: 'SAP_NOT_AVAILABLE',
+      title: 'SAP Processing Error',
+      message: 'SAP could not process the change screens. Please contact support.',
+      hint: 'A screen processing error occurred in SAP during batch change. Contact support or check BDC trace.',
+      retryable: false
+    };
+  }
+
   // 0. Explicit Stage 3 & Stage 5 Standard Codes
   if (errCode === 'BOM_LOCKED' ||
       textLower.includes('being changed by another user') ||
       textLower.includes('is currently locked') ||
-      textLower.includes('locked by user') ||
+      textLower.includes('bom is locked in sap') ||
+      /\blocked by\b/.test(textLower) || // word boundary: "blocked by …" is not a lock
       textLower.includes('enqueue') ||
       (textLower.includes('csap') && (textLower.includes('lock') || textLower.includes('sperr')))) {
+    const userLockMatch = rawText.match(/This BOM is locked in SAP by user ([^.]+)\. Try again after the lock is released\./i);
+    if (userLockMatch) {
+      return {
+        code: 'BOM_LOCKED',
+        title: 'BOM currently locked',
+        message: userLockMatch[0],
+        hint: 'Someone has this BOM open in SAP (transaction CS02). Try again once they close it.',
+        retryable: false
+      };
+    }
+    const isSapSideLock =
+      !textLower.includes('being changed by another user') &&
+      (/locked in sap|\blocked by\b|enqueue|csap/.test(textLower));
     return {
       code: 'BOM_LOCKED',
       title: 'BOM currently locked',
-      message: 'This BOM is being changed by another user. Please try again in a moment.',
-      hint: 'Another user or SAP process is editing this BOM. Please try again in a moment.',
-      retryable: true
+      message: isSapSideLock
+        ? 'This BOM is locked in SAP by another user. Ask them to close it, or try again later.'
+        : 'This BOM is being changed by another user. Please try again in a moment.',
+      hint: isSapSideLock
+        ? 'Someone has this BOM open in SAP (transaction CS02). Try again once they close it.'
+        : 'Another user or SAP process is editing this BOM. Please try again in a moment.',
+      retryable: isSapSideLock ? false : true
     };
   }
 
@@ -162,6 +236,17 @@ export function toFriendlyError(err, options = {}) {
     };
   }
 
+  // 0b. DB_TIMEOUT
+  if (errCode === 'DB_TIMEOUT' || textLower.includes('db_timeout') || textLower.includes('database timeout') || textLower.includes('database is slow right now')) {
+    return {
+      code: 'DB_TIMEOUT',
+      title: 'Database timeout',
+      message: 'The database is slow right now. Please try again.',
+      hint: 'A database query took too long to complete. Please try again or notify an administrator.',
+      retryable: true
+    };
+  }
+
   // 1. DB_ERROR (Database / Supabase / PostgreSQL errors)
   const isDbError =
     textLower.includes('supabase') ||
@@ -183,6 +268,17 @@ export function toFriendlyError(err, options = {}) {
       message: 'Something went wrong on our side.',
       hint: 'A database operation could not be completed. Please try again or notify an administrator.',
       retryable: true
+    };
+  }
+
+  // 1b. INVALID_ROUTER_FORMAT
+  if (errCode === 'INVALID_ROUTER_FORMAT' || textLower.includes('router must start with /h/') || textLower.includes('must start with /h/')) {
+    return {
+      code: 'INVALID_ROUTER_FORMAT',
+      title: 'Invalid SAP router format',
+      message: 'The SAP router string format is invalid. Router must start with /H/ (e.g. /H/<host>/...).',
+      hint: 'Update your server configuration in My Servers and verify the router path starts with /H/.',
+      retryable: false
     };
   }
 
@@ -378,7 +474,7 @@ export function sendFriendlyError(res, req, err, { httpStatus, source = 'backend
   if (!status || typeof status !== 'number') {
     if (friendly.code === 'BOM_LOCKED') {
       status = 409;
-    } else if (friendly.code === 'WRITE_OUTCOME_UNKNOWN') {
+    } else if (friendly.code === 'WRITE_OUTCOME_UNKNOWN' || friendly.code === 'DB_TIMEOUT') {
       status = 504;
     } else if (friendly.code === 'SAP_UNREACHABLE' || friendly.code === 'SERVER_UNAVAILABLE' || friendly.code === 'SERVER_DISABLED') {
       status = 503;

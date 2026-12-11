@@ -49,28 +49,28 @@ test.describe('Confirmation Card Executing State', () => {
         confirmResolver = resolve;
       });
 
-      // Mock chat API action for delete proposal and delayed confirmation
-      await page.route('**/api/chat', async (route) => {
-        const postData = route.request().postDataJSON();
-        if (postData?.confirmAction) {
-          // Wait for our resolver before completing the confirmation
-          await confirmPromise;
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              success: true,
-              reply: 'BOM deleted successfully in SAP.'
-            })
-          });
-        }
-
+      // Mock the delayed delete (POST /api/bom/delete) and its proposal (preview)
+      await page.route('**/api/bom/delete', async (route) => {
+        // Wait for our resolver before completing the confirmation
+        await confirmPromise;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            reply: 'Confirm permanent deletion of BOM for A1BH0214C.',
+            success: true,
+            message: 'BOM deleted successfully in SAP.'
+          })
+        });
+      });
+      await page.route('**/api/bom/delete/preview', async (route) => {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            message: 'Confirm permanent deletion of BOM for A1BH0214C.',
             proposedAction: {
+              payload: { material: 'A1BH0214C', plant: '1010', alternativeBom: '01', bomUsage: '1' },
               actionId: 'act_del_exec_test',
               type: 'delete_bom',
               entityKey: 'bom',

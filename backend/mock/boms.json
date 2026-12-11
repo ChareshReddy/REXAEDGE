@@ -1,0 +1,208 @@
+[
+  {
+    "material": "MAT-BOM-100",
+    "plant": "1000",
+    "bomUsage": "1",
+    "alternativeBom": "1",
+    "validFrom": "2026-09-01",
+    "description": "Standard Industrial Motor Assembly BOM",
+    "components": [
+      {
+        "itemCategory": "L",
+        "component": "COMP-MOTOR-01",
+        "description": "Electric Motor Core 15kW",
+        "quantity": 1,
+        "unit": "EA"
+      },
+      {
+        "itemCategory": "L",
+        "component": "COMP-STATOR-02",
+        "description": "Copper Stator Winding Set",
+        "quantity": 2,
+        "unit": "ST"
+      },
+      {
+        "itemCategory": "L",
+        "component": "COMP-BEARING-03",
+        "description": "Precision Roller Bearing 40mm",
+        "quantity": 4,
+        "unit": "EA"
+      }
+    ]
+  },
+  {
+    "material": "MAT-BOM-200",
+    "plant": "1000",
+    "bomUsage": "1",
+    "alternativeBom": "1",
+    "validFrom": "2026-09-15",
+    "description": "Hydraulic Pump Enclosure Subassembly",
+    "components": [
+      {
+        "itemCategory": "L",
+        "component": "COMP-PUMP-HOUSING",
+        "description": "Cast Iron Pump Housing",
+        "quantity": 1,
+        "unit": "EA"
+      },
+      {
+        "itemCategory": "L",
+        "component": "COMP-SEAL-RING",
+        "description": "Nitrile O-Ring Gasket 50mm",
+        "quantity": 6,
+        "unit": "EA"
+      }
+    ]
+  },
+  {
+    "material": "A1BH0214C",
+    "plant": "1012",
+    "bomUsage": "1",
+    "alternativeBom": "01",
+    "bomNumber": "00785396",
+    "baseQty": "100",
+    "baseUnit": "PAA",
+    "validFrom": "20240115",
+    "description": "Athletic Footwear Model 214 Production BOM",
+    "components": [
+      {
+        "item": "0010",
+        "itemCategory": "L",
+        "component": "000000000011021735",
+        "description": "Rubber Sole Compound 42",
+        "quantity": 0.017,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0020",
+        "itemCategory": "L",
+        "component": "000000000011021733",
+        "description": "Outer Shell Polyurethane",
+        "quantity": 0.015,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0030",
+        "itemCategory": "L",
+        "component": "000000000011021734",
+        "description": "",
+        "quantity": 0.002,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0040",
+        "itemCategory": "L",
+        "component": "000000000011021736",
+        "description": "Inner Cushion Sub-Assembly",
+        "quantity": 1,
+        "unit": "ST",
+        "validFrom": "20240115"
+      }
+    ]
+  },
+  {
+    "material": "A1BNJ214C",
+    "plant": "1012",
+    "bomUsage": "1",
+    "alternativeBom": "01",
+    "bomNumber": "00785396",
+    "baseQty": "100",
+    "baseUnit": "PAA",
+    "validFrom": "20240115",
+    "description": "Athletic Footwear Model 214 Production BOM",
+    "components": [
+      {
+        "item": "0010",
+        "itemCategory": "L",
+        "component": "000000000011021735",
+        "description": "Rubber Sole Compound 42",
+        "quantity": 0.017,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0020",
+        "itemCategory": "L",
+        "component": "000000000011021733",
+        "description": "Outer Shell Polyurethane",
+        "quantity": 0.015,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0030",
+        "itemCategory": "L",
+        "component": "000000000011021734",
+        "description": "",
+        "quantity": 0.002,
+        "unit": "KG",
+        "validFrom": "20240115"
+      },
+      {
+        "item": "0040",
+        "itemCategory": "L",
+        "component": "000000000011021736",
+        "description": "Inner Cushion Sub-Assembly",
+        "quantity": 1,
+        "unit": "ST",
+        "validFrom": "20240115"
+      }
+    ]
+  },
+  {
+    "material": "000000000011021736",
+    "plant": "1012",
+    "bomUsage": "1",
+    "alternativeBom": "01",
+    "bomNumber": "00785397",
+    "baseQty": "1",
+    "baseUnit": "ST",
+    "validFrom": "20240201",
+    "description": "Inner Cushion Sub-Assembly",
+    "components": [
+      {
+        "item": "0010",
+        "itemCategory": "L",
+        "component": "000000000011022139",
+        "description": "High Density Foam Insert",
+        "quantity": 0.001,
+        "unit": "KG",
+        "validFrom": "20240201"
+      },
+      {
+        "item": "0020",
+        "itemCategory": "L",
+        "component": "000000000011022154",
+        "description": "Mesh Lining Fabric",
+        "quantity": 0.1,
+        "unit": "L",
+        "validFrom": "20240201"
+      }
+    ]
+  },
+  {
+    "material": "A1PSB001B",
+    "plant": "1010",
+    "bomUsage": "1",
+    "alternativeBom": "08",
+    "bomNumber": "00786018",
+    "baseQty": "100",
+    "baseUnit": "EA",
+    "validFrom": "20241130",
+    "description": "Footwear Sole Assembly Alternative 8",
+    "components": [
+      {
+        "item": "0010",
+        "itemCategory": "L",
+        "component": "11021735",
+        "description": "Raw Material Compound 11021735",
+        "quantity": 1,
+        "unit": "KG",
+        "validFrom": "20241130"
+      }
+    ]
+  }
+]
