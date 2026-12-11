@@ -43,11 +43,12 @@ export const RFC_PRIORITY = Object.freeze({
 });
 
 // Default configuration constants
+export const GLOBAL_MAX_SAP_CONNECTIONS = Number(process.env.GLOBAL_MAX_SAP_CONNECTIONS) || 20;
 const DEFAULT_MAX_CONNECTIONS = 3;
 const DEFAULT_PER_USER_LIMIT = 2;
 const DEFAULT_QUEUE_TIMEOUT_MS = 20000;   // 20s
 const DEFAULT_RFC_CALL_TIMEOUT_MS = 45000; // 45s
-const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 min
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 min idle pool close
 const BULK_AGING_PROMOTION_MS = 30000;    // 30s aging promotion
 
 // Connection-level error code & message detector
@@ -85,10 +86,45 @@ export function isConnectionLevelError(err) {
   );
 }
 
+export const mockRfcInterceptors = new Map();
+
+export function registerMockRfcInterceptor(fnName, handler) {
+  if (fnName) mockRfcInterceptors.set(String(fnName).trim().toUpperCase(), handler);
+}
+
+export function unregisterMockRfcInterceptor(fnName) {
+  if (fnName) mockRfcInterceptors.delete(String(fnName).trim().toUpperCase());
+}
+
+export function registerRfcInterface(fnName, { importParams = [], tableParams = [] } = {}) {
+  if (!fnName) return;
+  const upper = String(fnName).trim().toUpperCase();
+  RFC_FUNCTION_INTERFACES[upper] = {
+    import: new Set(importParams.map((p) => p.toUpperCase())),
+    tables: new Set(tableParams.map((p) => p.toUpperCase()))
+  };
+}
+
+const RFC_FUNCTION_INTERFACES = {
+  RFC_CALL_TRANSACTION_USING: {
+    import: new Set(['TCODE', 'MODE']),
+    tables: new Set(['BT_DATA', 'L_ERRORS', 'MESSAGES', 'BDCMSGCOLL'])
+  },
+  ZRFC_BOM_VARIANT_QTY: {
+    import: new Set(['IV_MATNR', 'IV_WERKS', 'IV_STLAN', 'IV_STLAL', 'IV_IDNRK', 'IV_POSNR', 'IV_STLKN']),
+    tables: new Set(['ET_VAR_QTY', 'ET_RETURN'])
+  },
+  ZRFC_BOM_VARIANT_QTY_SAVE: {
+    import: new Set(['IV_MATNR', 'IV_WERKS', 'IV_STLAN', 'IV_STLAL', 'IV_IDNRK', 'IV_POSNR', 'IV_STLKN', 'IT_VAR_QTY', 'IV_TEST']),
+    tables: new Set(['ET_RETURN'])
+  }
+};
+
 /**
  * Lightweight mock client used when USE_MOCK_SAP=true and no custom ClientClass was injected.
+ * Rejects unknown RFC interface parameters like a real SAP system does.
  */
-class DefaultMockRfcClient {
+export class DefaultMockRfcClient {
   constructor(params = {}) {
     this.params = params;
     this.isOpen = false;
@@ -98,6 +134,33 @@ class DefaultMockRfcClient {
   }
   async call(fn, args = {}) {
     if (!this.isOpen) throw new Error('RFC client is not open');
+
+    const iface = RFC_FUNCTION_INTERFACES[fn];
+    if (iface && args && typeof args === 'object') {
+      for (const key of Object.keys(args)) {
+        const upper = key.toUpperCase();
+        if (!iface.import.has(upper) && !iface.tables.has(upper)) {
+          const err = new Error(`field '${key}' not found`);
+          err.code = 'RFC_INVALID_PARAMETER';
+          throw err;
+        }
+      }
+    }
+
+    const interceptor = mockRfcInterceptors.get(String(fn).trim().toUpperCase());
+    if (interceptor) {
+      return await interceptor(args);
+    }
+
+    if (fn === 'RFC_CALL_TRANSACTION_USING') {
+      return {
+        SUBRC: 0,
+        L_ERRORS: [
+          { MSGID: '29', MSGNR: '024', MSGTYP: 'S', MSGTXT: 'BOM changed' }
+        ]
+      };
+    }
+
     return { success: true, mock: true, functionName: fn };
   }
   async close() {
@@ -111,7 +174,7 @@ class DefaultMockRfcClient {
 export class SapConnectionPool {
   constructor(serverId, serverConfig = {}, options = {}) {
     this.serverId = String(serverId || 'default');
-    this.serverConfig = { ...serverConfig };
+    this.serverConfig = { id: this.serverId, ...serverConfig };
     this.ClientClass = options.ClientClass || null;
 
     // Resolve configuration with fallback to defaults
@@ -132,6 +195,7 @@ export class SapConnectionPool {
     // User active connection counts: Map<userId, count>
     this.userActiveCount = new Map();
     this.circuitBreaker = getCircuitBreaker(this.serverId);
+    this.lastActiveAt = Date.now();
 
     // Telemetry & metrics
     this.stats = {
@@ -190,31 +254,51 @@ export class SapConnectionPool {
     return prio;
   }
 
-  async _createClient() {
-    if (this.ClientClass) {
-      let params = { user: 'MOCK_USER' };
-      try {
-        const { getRfcConnectionParams } = await import('./sapRfcClient.js');
-        params = getRfcConnectionParams({ server: this.serverConfig });
-      } catch (_) {
-        params = { user: this.serverConfig?.sap_username || 'MOCK_USER', ...this.serverConfig };
+  async _createClient(timeoutMs = 10000) {
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`RFC connection open timed out after ${timeoutMs}ms`);
+        err.code = 'CONNECT_TIMEOUT';
+        reject(err);
+      }, timeoutMs);
+    });
+
+    const openPromise = (async () => {
+      if (this.ClientClass) {
+        let params = {};
+        try {
+          const { getRfcConnectionParams } = await import('./sapRfcClient.js');
+          params = getRfcConnectionParams({ server: this.serverConfig });
+        } catch (_) {
+          params = { ashost: this.serverConfig.ashost || '127.0.0.1', ...this.serverConfig };
+        }
+        const client = new this.ClientClass(params, DEFAULT_RFC_CLIENT_OPTIONS);
+        await client.open();
+        return client;
       }
-      const client = new this.ClientClass(params, DEFAULT_RFC_CLIENT_OPTIONS);
+
+      if (process.env.USE_MOCK_SAP === 'true') {
+        const client = new DefaultMockRfcClient({ server: this.serverConfig });
+        await client.open();
+        return client;
+      }
+
+      const { getRfcConnectionParams } = await import('./sapRfcClient.js');
+      const params = getRfcConnectionParams({ server: this.serverConfig });
+      const client = new Client(params, DEFAULT_RFC_CLIENT_OPTIONS);
       await client.open();
       return client;
-    }
+    })();
 
-    if (process.env.USE_MOCK_SAP === 'true') {
-      const client = new DefaultMockRfcClient({ server: this.serverConfig });
-      await client.open();
+    try {
+      const client = await Promise.race([openPromise, timeoutPromise]);
+      if (timer) clearTimeout(timer);
       return client;
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
     }
-
-    const { getRfcConnectionParams } = await import('./sapRfcClient.js');
-    const params = getRfcConnectionParams({ server: this.serverConfig });
-    const client = new Client(params, DEFAULT_RFC_CLIENT_OPTIONS);
-    await client.open();
-    return client;
   }
 
   _discardClient(client) {
@@ -313,6 +397,7 @@ export class SapConnectionPool {
       this._discardClient(activeEntry.client);
     }
 
+    this.lastActiveAt = Date.now();
     this._processQueue();
   }
 
@@ -335,6 +420,12 @@ export class SapConnectionPool {
       });
 
       while (this.queue.length > 0) {
+        const globalActive = getTotalGlobalActiveConnections();
+        if (this.idleConnections.length === 0 && globalActive >= GLOBAL_MAX_SAP_CONNECTIONS) {
+          // Global maximum SAP connections limit reached
+          break;
+        }
+
         const totalConns = this.activeConnections.size + this.idleConnections.length + this.pendingConnections;
         const canAcquire = (this.idleConnections.length > 0) || (totalConns < this.maxConnections);
         if (!canAcquire) {
@@ -417,10 +508,10 @@ export class SapConnectionPool {
     if (!clientEntry) {
       try {
         const client = await this._createClient();
-        this.pendingConnections--;
+        this.pendingConnections = Math.max(0, this.pendingConnections - 1);
         clientEntry = { client, lastUsed: Date.now() };
       } catch (err) {
-        this.pendingConnections--;
+        this.pendingConnections = Math.max(0, this.pendingConnections - 1);
         this._decrementUserCount(item.userId);
         this.stats.totalErrors++;
         item.reject(err);
@@ -452,30 +543,54 @@ export class SapConnectionPool {
       }, this.rfcCallTimeoutMs);
     });
 
+    let abortListener = null;
+    const abortPromise = new Promise((_, reject) => {
+      if (item.signal) {
+        if (item.signal.aborted) {
+          const cancelErr = new Error('Request cancelled');
+          cancelErr.code = 'REQUEST_CANCELLED';
+          cancelErr.status = 499;
+          reject(cancelErr);
+          return;
+        }
+        abortListener = () => {
+          const cancelErr = new Error('Request cancelled');
+          cancelErr.code = 'REQUEST_CANCELLED';
+          cancelErr.status = 499;
+          reject(cancelErr);
+        };
+        item.signal.addEventListener('abort', abortListener, { once: true });
+      }
+    });
+
+    let isHealthy = false;
+    let willRetry = false;
     try {
       const result = await Promise.race([
         item.fn(activeEntry.client),
-        timeoutPromise
+        timeoutPromise,
+        abortPromise
       ]);
       clearTimeout(callTimer);
+      if (item.signal && abortListener) {
+        item.signal.removeEventListener('abort', abortListener);
+      }
 
       this.circuitBreaker.onSuccess();
       updateServerHealth(this.serverId, { success: true });
-      this._releaseConnection(activeEntry, true);
+      isHealthy = true;
       item.resolve(result);
     } catch (err) {
       clearTimeout(callTimer);
       this.stats.totalErrors++;
 
       const isConnErr = isConnectionLevelError(err);
-      if (isConnErr) {
+      if (isConnErr && err.code !== 'RFC_CALL_TIMEOUT') {
         err.code = 'CONNECTION_LOST';
       }
       this.circuitBreaker.onFailure(isConnErr, err.message);
       updateServerHealth(this.serverId, { success: false, error: err });
-
-      // Discard broken or timed-out connection
-      this._releaseConnection(activeEntry, false);
+      isHealthy = false;
 
       // Read retry rule: reads retry once on connection-level error
       if (item.isRead && isConnectionLevelError(err) && item.retryCount === 0) {
@@ -488,7 +603,7 @@ export class SapConnectionPool {
           this._handleQueueTimeout(item);
         }, this.queueTimeoutMs);
         this.queue.unshift(item); // insert at front
-        this._processQueue();
+        willRetry = true;
         return;
       }
 
@@ -503,11 +618,15 @@ export class SapConnectionPool {
         unknownErr.retryable = false;
         unknownErr.originalError = err;
         item.reject(unknownErr);
-        this._processQueue();
         return;
       }
 
       item.reject(err);
+    } finally {
+      this._releaseConnection(activeEntry, isHealthy);
+      if (willRetry) {
+        this._processQueue();
+      }
     }
   }
 
@@ -775,4 +894,32 @@ export async function resetAllPools() {
     await pool.closeAll();
   }
   poolRegistry.clear();
+}
+
+/**
+ * Returns total active and pending connections across all server pools
+ */
+export function getTotalGlobalActiveConnections() {
+  let count = 0;
+  for (const pool of poolRegistry.values()) {
+    count += pool.activeConnections.size + pool.pendingConnections;
+  }
+  return count;
+}
+
+/**
+ * Scans all pools and closes any pool that has been idle for >= maxIdleMs (default 10 min)
+ */
+export async function checkAndCleanIdlePools(maxIdleMs = 10 * 60 * 1000) {
+  const now = Date.now();
+  const toDelete = [];
+  for (const [serverId, pool] of poolRegistry.entries()) {
+    if (pool.activeConnections.size === 0 && pool.queue.length === 0 && (now - (pool.lastActiveAt || 0)) >= maxIdleMs) {
+      toDelete.push(serverId);
+    }
+  }
+  for (const serverId of toDelete) {
+    await removePool(serverId);
+  }
+  return toDelete;
 }

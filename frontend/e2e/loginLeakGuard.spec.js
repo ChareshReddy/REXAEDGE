@@ -77,8 +77,9 @@ test.describe('Login Style Leak Guard Suite', () => {
       url: '/home',
       waitFor: async (page) => {
         await page.waitForSelector('.rexa-home-page', { state: 'visible' });
-        await page.waitForSelector('.rx-welcome-subtitle', { state: 'visible' });
-        await expect(page.locator('.rx-welcome-subtitle')).toContainText('Connected to SAP DEV 01');
+        await page.waitForSelector('.rx-home-server-card', { state: 'visible' });
+        await expect(page.locator('.rx-home-server-name')).toContainText('SAP DEV 01');
+        await expect(page.locator('.rx-home-server-card')).toContainText('Connected');
       }
     },
     {

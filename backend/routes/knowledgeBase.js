@@ -6,8 +6,13 @@ import {
   deleteKnowledgeBaseEntry,
   recordErrorOccurrence
 } from '../config/errorKnowledgeBase.js';
+import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = express.Router();
+
+// Runbook rules change how errors are explained and retried: administrators only.
+router.use(requireAuth);
+router.use(requireAdmin);
 
 /**
  * GET /api/knowledge-base

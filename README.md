@@ -147,7 +147,7 @@ The system features a persistent, self-maturing operational knowledge base:
 - **Dynamic Toggle**: Single environment flag `USE_MOCK_SAP=true` toggles between mock memory caches and live SAP Gateway calls.
 - **OData v2 Client**: Builds valid OData queries (`$filter`, `$top`, `$skip`, `$expand`, `$inlinecount=allpages`).
 - **CSRF Token Handshake**: Two-step handshake fetching `x-csrf-token: fetch` and session cookies before executing `POST`, `PATCH`, or `DELETE`.
-- **PATCH Fallback to MERGE**: Automatic fallback to `X-HTTP-Method: MERGE` if an SAP Gateway rejects HTTP `PATCH` with 405 Method Not Allowed.
+- **PATCH Fallback to MERGE**: Automatic fallback to `X-HTTP-Method: MERGE` if a SAP Gateway rejects HTTP `PATCH` with 405 Method Not Allowed.
 - **SAP Error Parser**: Extracts SAP Gateway JSON messages (`error.message.value`, `innererror.errordetails`) and maps HTTP codes (400, 401, 403, 404, 409, 500, 502/504) to actionable explanations.
 - **Schema Diagnostics Tool**: Terminal utility (`node backend/scripts/schemaCheck.js`) for Basis teams to compare schema models with live SAP metadata.
 
@@ -222,8 +222,21 @@ When SAP Gateway endpoints and credentials become available:
    SAP_DEV_URL=https://s4dev.corp.internal:44300/sap/opu/odata/sap
    SAP_QA_URL=https://s4qa.corp.internal:44300/sap/opu/odata/sap
    SAP_PROD_URL=https://s4prod.corp.internal:44300/sap/opu/odata/sap
+
+   # Optional: Custom RFC Function Module for Change BOM (CS02)
+   # Default: CS02 (standard batch input via RFC_CALL_TRANSACTION_USING, MODE='N', UPDATE='S').
+   # If your organization uses a custom remote-enabled Z wrapper, configure it here:
+   # SAP_BOM_CHANGE_FUNCTION=Z_RFC_BOM_MAINTAIN
    ```
 3. Restart the backend server. The UI seamlessly connects to real SAP Gateway OData services.
+
+### SAP BOM Function Modules Configuration
+
+| Environment Variable | Default Value | Description |
+|---|---|---|
+| `SAP_BOM_CHANGE_FUNCTION` | `CS02` | Mechanism/function called for modifying Material BOMs in SAP. Defaults to `CS02` batch input via `RFC_CALL_TRANSACTION_USING` (`MODE='N'`, `UPDATE='S'`). Can also be configured to a custom remote-enabled Z wrapper function (e.g. `Z_RFC_BOM_MAINTAIN`). When configured with a Z wrapper, RexaEdge passes parameters and tables (`MATERIAL`, `PLANT`, `BOM_USAGE`, `ALTERNATIVE`, `I_STKO`, `T_STPO`) and commits via `BAPI_TRANSACTION_COMMIT`. |
+| `SAP_BOM_VARIANT_READ_FUNCTION` | `ZRFC_BOM_VARIANT_QTY` | Custom remote-enabled RFC function used to read Fashion BOM variant (deviation quantity) data per item (`IV_MATNR`, `IV_WERKS`, `IV_STLAN`, `IV_STLAL`, `IV_IDNRK`, `IV_POSNR`). Returns `ET_VAR_QTY` and `ET_RETURN`. |
+| `SAP_BOM_VARIANT_SAVE_FUNCTION` | `ZRFC_BOM_VARIANT_QTY_SAVE` | Custom remote-enabled RFC function used to test (`IV_TEST='X'`) and save Fashion BOM variant deviation quantities per item (`IV_MATNR`, `IV_WERKS`, `IV_STLAN`, `IV_STLAL`, `IV_IDNRK`, `IV_POSNR`, `IT_VAR_QTY`, `IV_TEST`). Returns `ET_RETURN`. |
 
 ---
 
@@ -292,3 +305,40 @@ When deploying the SAP Application behind reverse proxies (such as **Nginx** or 
 - **Local Vite Dev Proxy**: Configured in `frontend/vite.config.js` to target `http://127.0.0.1:5000` (IPv4) with a dedicated non-keepalive agent (`agent: new http.Agent({ keepAlive: false })`) and structured JSON error responses.
 
 For complete production configurations, see [docs/DEPLOYMENT_NOTES.md](docs/DEPLOYMENT_NOTES.md).
+
+---
+
+## 12. Server Management Roles & Multi-Tenant Security Architecture
+
+The platform supports both **Admin-Managed Shared Servers** (`owner_type: 'admin'`) and **Private User-Owned Servers** (`owner_type: 'user'`):
+- **Admin-Managed Servers**: Administrators add, test, edit, disable, and delete shared servers under **Admin > All servers** (`POST/PUT/DELETE /api/admin/servers`, `/api/admin/servers/test-connection`) and assign/revoke users (`GET/PUT/DELETE /api/admin/servers/:id/assignments`). Assigned users receive **use-only** access (`can_edit: false`, `can_delete: false`), see the `Assigned by admin` badge and `Runs as SAP user <sap_username>` notice, and cannot view credentials or send connection overrides.
+- **Private User-Owned Servers**: Users manage their own personal SAP servers under **My Servers** (`/api/servers`). Personal servers remain strictly isolated (`404` for all non-owners, including admins); admins see only read-only per-user personal server counts (`user_server_counts`) with zero user hosts or credentials exposed.
+- **Credentials & Job Safety**: Stored SAP passwords use AES-256-GCM encryption and are never returned in any API JSON response or audit log. Deleting any server with active/queued background jobs is blocked with `409 SERVER_HAS_RUNNING_JOBS`.
+
+### 12.1 Environment Variables Reference
+
+| Variable Name | Purpose | Default |
+|---|---|---|
+| `ENCRYPTION_KEY` | 32-byte hexadecimal string used for AES-256-GCM authenticated encryption of SAP user passwords at rest. | Generated fallback in development |
+| `GLOBAL_MAX_SAP_CONNECTIONS` | Strict global limit on concurrent active SAP RFC connections across all user pools. | `50` |
+| `DEFAULT_USER_SERVER_LIMIT` | Maximum number of personal user-owned SAP servers allowed per non-admin user account. | `5` |
+| `REQUIRE_TEST_CONNECTION_ON_SAVE` | Requires a successful live RFC test connection against the allowlist before persisting a new server. | `true` |
+| `AUTH_MAX_LOGIN_ATTEMPTS` | Number of consecutive failed password attempts before triggering account lockout. | `5` |
+| `AUTH_LOCKOUT_MINUTES` | Duration in minutes for which an account remains locked out after repeated failed logins. | `15` |
+| `IDLE_POOL_TIMEOUT_MINUTES` | Duration of inactivity after which idle SAP connection pools are automatically evicted and closed. | `10` |
+
+### 12.2 Database Migrations
+
+- **Migration Files**: `backend/schema/migration_user_owned_servers.sql` and `supabase/migrations/20261207_server_management_roles.sql`
+- **Execution Model**: Strictly additive and idempotent. Contains NO `DROP` or `TRUNCATE`. Run manually in Postgres / Supabase SQL Editor after a backup.
+- **Tables & Columns Added**:
+  - `public.server_allowlist` (pattern, type, comment, created_by, created_at)
+  - `public.auth_login_attempts` (email, failed_attempts, locked_until, last_attempt_at)
+  - `public.server_assignments` (`id`, `server_id`, `user_id`, `assigned_by`, `assigned_at`, `is_default`)
+  - Columns added to `public.sap_servers`: `owner_id`, `owner_type` (`'admin' | 'user'`), `is_disabled`, `is_default`, `sap_password_encrypted`
+  - Columns added to `public.users`: `must_change_password`, `is_disabled`, `default_server_id`
+
+### 12.3 Legacy Unowned Servers
+
+Pre-existing servers with `owner_id IS NULL` are backfilled to `owner_type = 'admin'` by `supabase/migrations/20261207_server_management_roles.sql`, keeping them manageable under **Admin > All servers** and assignable via `PUT /api/admin/servers/:id/assignments`.
+

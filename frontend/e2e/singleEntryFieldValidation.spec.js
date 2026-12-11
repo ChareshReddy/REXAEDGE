@@ -57,12 +57,11 @@ test.describe('Part 1: Single-Entry Field-Level Validation (1366x768)', () => {
     await matInput.fill('A');
     await expect(page.locator('text=Material is required')).not.toBeVisible();
 
-    // 1.3 Format check before existence: typing invalid format (e.g. 3 chars) and blurring
+    // 1.3 Short material numbers are valid in SAP: no length error on blur
     materialExistenceCalls.length = 0;
     await matInput.fill('ABC');
     await plantInput.focus(); // blur
-    await expect(page.locator('text=Material must be 8 to 19 characters')).toBeVisible();
-    expect(materialExistenceCalls.length).toBe(0); // 0 existence calls when format is invalid
+    await expect(page.locator('text=Material must be 8 to 19 characters')).toHaveCount(0);
 
     // 1.4 Valid format but non-existent in SAP -> existence check fires, displays "Material not valid"
     materialExistenceCalls.length = 0;

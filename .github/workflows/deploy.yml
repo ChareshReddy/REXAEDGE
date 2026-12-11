@@ -1,76 +1,117 @@
-name: Deploy MERN Stack to EC2
+name: Deploy RexaEdge to EC2
 
 on:
   push:
-    branches: 
+    branches:
       - main
   workflow_dispatch:
     inputs:
       target_sha:
-        description: 'Optional: Specific Commit SHA for manual rollback'
+        description: 'Optional: commit SHA to deploy (rollback). Leave empty for the latest main.'
         required: false
         type: string
+      skip_tests:
+        description: 'Emergency rollback only: skip tests'
+        required: false
+        type: boolean
+        default: false
+
+# Never run two deploys at once; a newer one waits for the running one
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: false
+
+env:
+  DEPLOY_REF: ${{ inputs.target_sha || github.sha }}
 
 jobs:
-  deploy:
+  test:
     runs-on: self-hosted
     # Only run if triggered manually, or if the commit message contains specific trigger words
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.skip_tests) ||
       contains(github.event.head_commit.message, 'Deploy Now') ||
       contains(github.event.head_commit.message, 'Roll Back')
-
     steps:
-      - name: Checkout Repository
+      - name: Checkout the commit to deploy
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ env.DEPLOY_REF }}
 
-      - name: Connect and Deploy to EC2 via SSH
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Backend tests (mock SAP, in-memory database)
+        working-directory: backend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Frontend build check
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  deploy:
+    runs-on: self-hosted
+    needs: test
+    # Runs after tests pass, or alone for an emergency rollback with skip_tests
+    if: |
+      always() && (
+        needs.test.result == 'success' ||
+        (needs.test.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.skip_tests)
+      )
+    steps:
+      - name: Checkout the commit to deploy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_REF }}
+
+      # The deploy script always comes from this workflow's own commit, so a rollback
+      # to a commit older than the script still deploys the same way
+      - name: Checkout deploy script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-tools
+          sparse-checkout: deploy
+          sparse-checkout-cone-mode: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Package release
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          echo "RELEASE_SHA=$SHA" >> "$GITHUB_ENV"
+          git archive --format=tar.gz -o "rexaedge-release-$SHA.tgz" HEAD backend shared
+          tar -czf "rexaedge-frontend-$SHA.tgz" -C frontend/dist .
+
+      - name: Copy release to EC2 and deploy
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           PEM_PATH: "/home/nishad/ubuntu.pem"
         run: |
-          ssh -i "$PEM_PATH" -o StrictHostKeyChecking=no ubuntu@"$EC2_HOST" << 'EOF'
-            set -e
-            echo "Successfully connected to EC2 instance!"
-            
-            # Navigate to home directory
-            cd ~
-            
-            # Clone or update the repository and clean local conflicts
-            if [ -d "SAP_APPLICATION_Final" ]; then
-              echo "Repository exists. Resetting local changes and pulling latest..."
-              cd SAP_APPLICATION_Final
-              git reset --hard HEAD
-              git clean -fd
-              git pull origin main
-            else
-              echo "Cloning repository..."
-              git clone https://github.com/mdnishadnk/SAP_APPLICATION_Final.git
-              cd SAP_APPLICATION_Final
-            fi
+          SSH_OPTS="-i $PEM_PATH -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20"
+          scp $SSH_OPTS \
+            "rexaedge-release-$RELEASE_SHA.tgz" \
+            "rexaedge-frontend-$RELEASE_SHA.tgz" \
+            .deploy-tools/deploy/remote-deploy.sh \
+            ubuntu@"$EC2_HOST":/tmp/
+          ssh $SSH_OPTS ubuntu@"$EC2_HOST" \
+            "DEPLOY_SHA=$RELEASE_SHA bash /tmp/remote-deploy.sh"
 
-            echo "Setting up and Installing Backend dependencies..."
-            cd backend
-            npm install
-
-            echo "Restarting Backend with PM2..."
-            pm2 restart sap-backend || pm2 start server.js --name "sap-backend"
-            pm2 save
-
-            echo "Setting up and Building Frontend..."
-            cd ../frontend
-            npm install
-            npm run build
-
-            echo "Copying Frontend build assets to Nginx web root..."
-            sudo rm -rf /var/www/html/*
-            sudo cp -r dist/* /var/www/html/
-
-            echo "Testing and restarting Nginx..."
-            sudo nginx -t
-            sudo systemctl restart nginx
-
-            echo "Deployment/Rollback script executed successfully with zero errors!"
-          EOF
+      - name: Clean up local release files
+        if: always()
+        run: rm -f rexaedge-release-*.tgz rexaedge-frontend-*.tgz

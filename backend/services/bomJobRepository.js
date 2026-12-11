@@ -2,11 +2,18 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { liveSupabase } from './supabaseClient.js';
+import { liveSupabase, shouldUseInMemory } from './supabaseClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const JOB_SUMMARIES_FILE = path.join(__dirname, '..', 'mock', 'bomJobSummaries.json');
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Returns the value when it is a UUID, otherwise null (bom_jobs uses UUID columns). */
+export function asUuid(value) {
+  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null;
+}
 
 class BomJobRepository {
   constructor() {
@@ -19,6 +26,12 @@ class BomJobRepository {
   async _checkTableAvailability() {
     if (this.tableAvailable !== null) {
       return this.tableAvailable;
+    }
+
+    // Automated tests must never write job rows to the live database
+    if (shouldUseInMemory()) {
+      this.tableAvailable = false;
+      return false;
     }
 
     if (!liveSupabase) {
@@ -56,18 +69,23 @@ class BomJobRepository {
     const now = new Date().toISOString();
     return {
       id: job.jobId || job.id,
-      user_id: job.userId || job.user_id || null,
-      server_id: job.serverId || job.server_id || null,
+      // user_id and server_id are UUID columns: anything else (an email, a name) is stored as null
+      user_id: asUuid(job.user_id) || asUuid(job.userId),
+      server_id: asUuid(job.server_id) || asUuid(job.serverId),
       action: this._normalizeAction(job.type || job.action),
       status: String(job.status || 'queued').toLowerCase(),
       total_rows: Number(job.total || job.total_rows || 0),
       processed_rows: Number(job.processed || job.processed_rows || 0),
       success_count: Number(job.successCount || job.success_count || 0),
       error_count: Number(job.failedCount || job.error_count || 0),
-      input: job.input || {
-        fileName: job.fileName,
-        options: job.options,
-        total: job.total
+      // Keep the exact job type (e.g. copy_bulk); the action column only holds copy/create/...
+      input: {
+        ...(job.input || {
+          fileName: job.fileName,
+          options: job.options,
+          total: job.total
+        }),
+        type: job.type || job.input?.type || null
       },
       results: job.results || [],
       error: job.error || null,
@@ -92,7 +110,7 @@ class BomJobRepository {
     return {
       jobId: row.id,
       id: row.id,
-      type: row.action,
+      type: row.input?.type || row.action,
       action: row.action,
       userId: row.user_id,
       user_id: row.user_id,

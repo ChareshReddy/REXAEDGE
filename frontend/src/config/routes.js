@@ -23,6 +23,7 @@ export const ROUTE_IDS = Object.freeze({
   BOM_COPY_HUB: 'bomCopyHub',
   BOM_COPY_SINGLE: 'bomCopySingle',
   BOM_COPY_BULK: 'bomCopyBulk',
+  BOM_CHANGE_SINGLE: 'bomChangeSingle',
   BOM_DISPLAY: 'bomDisplay',
   BOM_VALIDATE: 'bomValidate',
   BOM_DELETE: 'bomDelete',
@@ -30,9 +31,12 @@ export const ROUTE_IDS = Object.freeze({
   ADMIN_USERS: 'adminUsers',
   ADMIN_SERVERS: 'adminServers',
   ADMIN_PERMISSIONS: 'adminPermissions',
+  ADMIN_ALLOWLIST: 'adminAllowlist',
   ADMIN_LOGS_AUDIT: 'adminLogsAudit',
   ADMIN_LOGS_ERRORS: 'adminLogsErrors',
   DEV_DESIGN_SYSTEM: 'devDesignSystem',
+  MY_SERVERS: 'myServers',
+  MY_ACTIVITY: 'myActivity',
   ACCESS_DENIED: 'accessDenied',
   NOT_FOUND: 'notFound'
 });
@@ -161,6 +165,16 @@ export const ROUTES = Object.freeze({
     feature: 'bom.copy',
     parent: ROUTE_IDS.BOM_COPY_HUB
   },
+  [ROUTE_IDS.BOM_CHANGE_SINGLE]: {
+    id: ROUTE_IDS.BOM_CHANGE_SINGLE,
+    path: '/products/bom/change/single',
+    title: 'Change BOM · RexaEdge',
+    breadcrumb: 'Change BOM',
+    access: 'authenticated',
+    module: 'bom',
+    feature: 'bom.change',
+    parent: ROUTE_IDS.BOM_OPERATIONS
+  },
   [ROUTE_IDS.BOM_DISPLAY]: {
     id: ROUTE_IDS.BOM_DISPLAY,
     path: '/products/bom/display',
@@ -227,6 +241,15 @@ export const ROUTES = Object.freeze({
     adminTab: 'permissions',
     parent: ROUTE_IDS.ADMIN
   },
+  [ROUTE_IDS.ADMIN_ALLOWLIST]: {
+    id: ROUTE_IDS.ADMIN_ALLOWLIST,
+    path: '/admin/allowlist',
+    title: 'Server Allowlist · System & User Management',
+    breadcrumb: 'Allowlist',
+    access: 'admin',
+    adminTab: 'allowlist',
+    parent: ROUTE_IDS.ADMIN
+  },
   [ROUTE_IDS.ADMIN_LOGS_AUDIT]: {
     id: ROUTE_IDS.ADMIN_LOGS_AUDIT,
     path: '/admin/logs/audit',
@@ -246,6 +269,22 @@ export const ROUTES = Object.freeze({
     adminTab: 'activity-logs',
     adminSubTab: 'errors',
     parent: ROUTE_IDS.ADMIN
+  },
+  [ROUTE_IDS.MY_SERVERS]: {
+    id: ROUTE_IDS.MY_SERVERS,
+    path: '/my-servers',
+    title: 'My SAP Servers · RexaEdge',
+    breadcrumb: 'My SAP Servers',
+    access: 'authenticated',
+    parent: ROUTE_IDS.HOME
+  },
+  [ROUTE_IDS.MY_ACTIVITY]: {
+    id: ROUTE_IDS.MY_ACTIVITY,
+    path: '/my-activity',
+    title: 'My activity · RexaEdge',
+    breadcrumb: 'My activity',
+    access: 'authenticated',
+    parent: ROUTE_IDS.HOME
   },
   [ROUTE_IDS.DEV_DESIGN_SYSTEM]: {
     id: ROUTE_IDS.DEV_DESIGN_SYSTEM,
@@ -282,6 +321,8 @@ export const LEGACY_REDIRECTS = Object.freeze({
   '/bulk_create_bom': '/products/bom/create/bulk',
   '/copy_bom': '/products/bom/copy/single',
   '/bulk_bom': '/products/bom/copy/bulk',
+  '/change_bom': '/products/bom/change/single',
+  '/products/bom/change': '/products/bom/change/single',
   '/bom_explorer': '/products/bom/display',
   '/validate_bom': '/products/bom/validate',
   '/delete_bom': '/products/bom/delete',
@@ -301,6 +342,7 @@ export const ACTION_TO_ROUTE_ID = Object.freeze({
   bulk_create_bom: ROUTE_IDS.BOM_CREATE_BULK,
   copy_bom: ROUTE_IDS.BOM_COPY_SINGLE,
   bulk_bom: ROUTE_IDS.BOM_COPY_BULK,
+  change_bom: ROUTE_IDS.BOM_CHANGE_SINGLE,
   bom_explorer: ROUTE_IDS.BOM_DISPLAY,
   validate_bom: ROUTE_IDS.BOM_VALIDATE,
   delete_bom: ROUTE_IDS.BOM_DELETE

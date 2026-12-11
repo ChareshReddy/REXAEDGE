@@ -203,7 +203,7 @@ test.describe('RexaEdge Unified Navigation & Layout Tests', () => {
     await setupMocks(page, { authenticated: true });
     await page.goto('/home', { waitUntil: 'networkidle' });
 
-    const bomCard = page.locator('.rx-module-card.rx-card-available');
+    const bomCard = page.locator('button.rx-home-module-card, .rx-card-available').first();
     await expect(bomCard).toBeVisible();
     await expect(bomCard).toContainText('Bill of Materials');
 
@@ -211,9 +211,10 @@ test.describe('RexaEdge Unified Navigation & Layout Tests', () => {
     await bomCard.click();
     await page.waitForURL('**/products/bom');
 
-    // Verify on BOM operations page with operation cards
+    // Verify on BOM operations page with operations grouped by intent
     await expect(page.locator('h1')).toContainText('Bill of Materials');
-    await expect(page.locator('.fiori-operations-header-block')).toBeVisible();
+    await expect(page.locator('.rx-hub')).toBeVisible();
+    await expect(page.locator('.rx-hub-op-card')).toHaveCount(6);
 
     // Verify breadcrumbs: Home / BOM management (no Products crumb)
     const breadcrumbs = page.locator('nav.fiori-bc');
@@ -229,6 +230,6 @@ test.describe('RexaEdge Unified Navigation & Layout Tests', () => {
 
     // Verify redirected to /home
     await page.waitForURL('**/home');
-    await expect(page.locator('.rx-welcome-title')).toContainText('Welcome back');
+    await expect(page.locator('.rx-home-title, .rx-hero-title').first()).toContainText('Welcome');
   });
 });

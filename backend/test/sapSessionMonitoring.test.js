@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import app from '../server.js';
@@ -12,17 +13,17 @@ import {
   resetMockSapSessionUser,
   getActiveSapUser
 } from '../services/sapGuiClient.js';
-import { pendingActionStore } from '../services/pendingActions.js';
 
 let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
     const reqHeaders = {
       'Authorization': 'Bearer admin-test-token',
-      'x-server-id': '10000000-0000-0000-0000-000000000001',
+      'x-sap-server-id': '10000000-0000-0000-0000-000000000001',
       ...headers
     };
 
@@ -64,6 +65,7 @@ async function runSapSessionMonitoringTests() {
   console.log('======================================================');
 
   process.env.USE_MOCK_SAP = 'true';
+  process.env.SAP_BOM_MODE = 'GUI';
   process.env.OPENROUTER_API_KEY = 'test_key';
   process.env.OPENROUTER_MODEL = 'test_model';
   delete process.env.TEST_SAP_SESSION_HEALTH;
@@ -194,55 +196,6 @@ async function runSapSessionMonitoringTests() {
     console.log('   ✓ Heartbeat poll automatically returns to CONNECTED when SAP comes back online');
 
     // -------------------------------------------------------------
-    // Test 8: Create BOM blocked when SAP unavailable
-    // -------------------------------------------------------------
-    console.log('\n8. Testing Create BOM blocked when SAP unavailable:');
-    process.env.TEST_SAP_SESSION_HEALTH = 'SERVER_UNAVAILABLE';
-
-    // Attempt via structured form
-    const createRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-
-    assert.strictEqual(createRes.status, 200);
-    assert.strictEqual(createRes.data.error, true);
-    assert.strictEqual(createRes.data.proposedAction, null);
-    // Crucial requirement: must NOT say "No output from CS03 verification"
-    assert.doesNotMatch(createRes.data.reply, /No output from CS03/i);
-    assert.match(createRes.data.reply, /server is currently unavailable/i);
-    console.log('   ✓ Create BOM strictly blocked when SAP is unavailable with connectivity error');
-
-    // -------------------------------------------------------------
-    // Test 9: Delete BOM blocked when SAP unavailable
-    // -------------------------------------------------------------
-    console.log('\n9. Testing Delete BOM blocked when SAP unavailable:');
-    process.env.TEST_SAP_SESSION_HEALTH = 'SERVER_UNAVAILABLE';
-
-    const deleteRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'delete_bom',
-      deleteBomParams: {
-        material: 'A1BH0214C',
-        plant: '1001',
-        alternativeBom: '1',
-        bomUsage: '1'
-      }
-    }, authHeaders);
-
-    assert.strictEqual(deleteRes.status, 200);
-    assert.strictEqual(deleteRes.data.error, true);
-    assert.strictEqual(deleteRes.data.proposedAction, null);
-    assert.match(deleteRes.data.reply, /server is currently unavailable/i);
-    console.log('   ✓ Delete BOM strictly blocked before execution when SAP is unavailable');
-
-    // -------------------------------------------------------------
     // Test 10: CS03 no-output caused by connectivity failure
     // -------------------------------------------------------------
     console.log('\n10. Testing CS03 connectivity failure classification (eliminating generic no-output error):');
@@ -321,41 +274,6 @@ async function runSapSessionMonitoringTests() {
 
     delete process.env.TEST_SAP_SESSION_HEALTH;
     console.log('   ✓ Source BOM validation API gracefully returns SAP_SERVER_UNAVAILABLE');
-
-    // -------------------------------------------------------------
-    // Test 14: Execution confirmation blocks when SAP disconnected
-    // -------------------------------------------------------------
-    console.log('\n14. Testing human confirmation execution blocked when SAP server goes down:');
-    // First propose an action while online
-    process.env.TEST_SAP_SESSION_HEALTH = 'CONNECTED';
-    const propRes = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-
-    assert.strictEqual(propRes.data.error, false);
-    const actionId = propRes.data.proposedAction.actionId;
-    assert(actionId, 'Expected actionId in proposedAction');
-
-    // Now simulate SAP server failure before user confirms
-    process.env.TEST_SAP_SESSION_HEALTH = 'SERVER_UNAVAILABLE';
-    const confirmRes = await makeRequest('POST', '/api/chat', {
-      confirmAction: actionId
-    }, authHeaders);
-
-    assert.strictEqual(confirmRes.status, 200);
-    assert.strictEqual(confirmRes.data.error, true);
-    assert.match(confirmRes.data.reply, /server is currently unavailable/i);
-    console.log('   ✓ Human confirmation execution strictly blocked when SAP drops before confirmation');
-
-    delete process.env.TEST_SAP_SESSION_HEALTH;
 
     // -------------------------------------------------------------
     // Test 15: Discovers user ACCESS1 dynamically

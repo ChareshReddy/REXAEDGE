@@ -25,6 +25,8 @@ console.log('  RUNNING BULK BOM BACKGROUND JOBS TEST SUITE              ');
 console.log('============================================================\n');
 
 async function runTests() {
+  bomJobManager.jobs.clear();
+  bomJobManager.activeRunners.clear();
   const mockUser = { id: 'test_user_01', email: 'test_job_runner@nextitpoint.com' };
   const mockServer = { id: 'SANDBOX', name: 'SAP-SANDBOX', environment: 'DEV' };
 
@@ -121,7 +123,8 @@ async function runTests() {
   });
 
   assert.strictEqual(startRes.success, true);
-  assert.ok(startRes.jobId.startsWith('job_create_bulk_'));
+  // bom_jobs.id is a UUID column, so job ids must be UUIDs for database writes to succeed
+  assert.match(startRes.jobId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
   assert.strictEqual(startRes.total, 5);
 
   const completedJob = await waitForJobCompletion(startRes.jobId);
@@ -213,7 +216,7 @@ async function runTests() {
   });
 
   // Request cancel immediately
-  const cancelRes = bomJobManager.cancelJob(cancelJobStart.jobId, cancelUser.id);
+  const cancelRes = await bomJobManager.cancelJob(cancelJobStart.jobId, cancelUser.id);
   assert.strictEqual(cancelRes.success, true);
 
   const cancelledJob = await waitForJobCompletion(cancelJobStart.jobId);
@@ -328,8 +331,9 @@ async function runTests() {
   });
 
   // Second immediate attempt with same user and server: queues under Stage 4 concurrency limit
+  let secondStart = null;
   try {
-    const secondStart = bomJobManager.startJob({
+    secondStart = bomJobManager.startJob({
       type: 'create_bulk',
       user: lockUser,
       server: mockServer,
@@ -344,6 +348,10 @@ async function runTests() {
   }
 
   await waitForJobCompletion(activeStart.jobId);
+  if (secondStart && secondStart.jobId) {
+    await waitForJobCompletion(secondStart.jobId);
+  }
+  await new Promise(r => setTimeout(r, 100));
 
   // 7. Test Server Restart Interruption
   console.log('7. Testing server restart recovery of in-flight jobs:');
@@ -377,7 +385,7 @@ async function runTests() {
   // Reload summaries as done on server boot (empty memory before load)
   bomJobManager.jobs.clear();
   bomJobManager.loadPersistedSummaries();
-  const recoveredJob = bomJobManager.getJob(restartJobId);
+  const recoveredJob = await bomJobManager.getJob(restartJobId);
 
   assert.strictEqual(recoveredJob.status, 'INTERRUPTED');
   assert.strictEqual(recoveredJob.successCount, 1);
@@ -412,13 +420,13 @@ async function runTests() {
   const isoJobId = isolatedJobStart.jobId;
 
   // User A (owner) can view their job
-  const jobForOwner = bomJobManager.getJob(isoJobId, userA);
+  const jobForOwner = await bomJobManager.getJob(isoJobId, userA);
   assert.ok(jobForOwner, 'Owner should view job');
 
   // User B (non-owner, non-admin) viewing User A's job must throw FORBIDDEN
-  assert.throws(
-    () => {
-      bomJobManager.getJob(isoJobId, userB);
+  await assert.rejects(
+    async () => {
+      await bomJobManager.getJob(isoJobId, userB);
     },
     (err) => {
       assert.strictEqual(err.code, 'FORBIDDEN');
@@ -429,9 +437,9 @@ async function runTests() {
   );
 
   // User B cancelling User A's job must throw FORBIDDEN
-  assert.throws(
-    () => {
-      bomJobManager.cancelJob(isoJobId, userB);
+  await assert.rejects(
+    async () => {
+      await bomJobManager.cancelJob(isoJobId, userB);
     },
     (err) => {
       assert.strictEqual(err.code, 'FORBIDDEN');
@@ -442,11 +450,11 @@ async function runTests() {
   );
 
   // Admin viewing User A's job must succeed
-  const jobForAdmin = bomJobManager.getJob(isoJobId, adminUser);
+  const jobForAdmin = await bomJobManager.getJob(isoJobId, adminUser);
   assert.strictEqual(jobForAdmin.jobId, isoJobId, 'Admin can view any user job');
 
   // Admin cancelling User A's job must succeed
-  const adminCancelRes = bomJobManager.cancelJob(isoJobId, adminUser);
+  const adminCancelRes = await bomJobManager.cancelJob(isoJobId, adminUser);
   assert.strictEqual(adminCancelRes.success, true, 'Admin can cancel any user job');
 
   await waitForJobCompletion(isoJobId);

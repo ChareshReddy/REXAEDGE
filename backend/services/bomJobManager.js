@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { auditLogger } from './auditLog.js';
+import { getVariantCapability, getCopyVariantWarning } from './bomVariantService.js';
 import { parseBomSpreadsheet } from './bomSpreadsheetParser.js';
 import {
   createBomFromData,
@@ -19,6 +20,7 @@ import { getCircuitBreaker } from './serverHealthService.js';
 import { bomJobRepository } from './bomJobRepository.js';
 import { bomLockService } from './bomLockService.js';
 import { jobPerformanceTracker } from './jobPerformanceTracker.js';
+import { supabaseService } from './supabaseClient.js';
 
 export const DEFAULT_MAX_BOMS = 500;
 export const MAX_BOMS = 500; // Strict Stage 4 limit: max 500 rows per job
@@ -92,8 +94,12 @@ class BomJobManager {
       if (job.status === 'RUNNING' || job.status === 'running') {
         const jobId = job.jobId || job.id;
         const hasRunner = this.activeRunners.has(jobId);
-        const lastHeartbeat = new Date(job.updatedAt || job.startedAt || job.createdAt || 0).getTime();
-        const createdAge = now - new Date(job.createdAt || 0).getTime();
+        const createdRaw = job.createdAt || job.created_at || job.startedAt || job.updatedAt;
+        const createdTime = createdRaw ? new Date(createdRaw).getTime() : now;
+        const createdAge = now - (isNaN(createdTime) ? now : createdTime);
+        const lastHeartbeatRaw = job.updatedAt || job.startedAt || job.createdAt || job.created_at;
+        const lastHeartbeatTime = lastHeartbeatRaw ? new Date(lastHeartbeatRaw).getTime() : now;
+        const lastHeartbeat = isNaN(lastHeartbeatTime) ? now : lastHeartbeatTime;
         const isHeartbeatStale = (now - lastHeartbeat) > 120000; // > 2 minutes
         const isRunnerMissingAndNotStarting = !hasRunner && createdAge > 10000; // 10s grace period for event loop spinup
 
@@ -270,12 +276,13 @@ class BomJobManager {
   async getJob(jobId, requestingUser = null) {
     this.cleanStaleJobs();
     let job = this.jobs.get(jobId);
+    let fromRepository = false;
     if (!job) {
-      // Async fallback to repository (dual-written DB or file store) if in-memory cache missed
       const found = await this.repository.getJob(jobId);
       if (found) {
         job = found;
         this.jobs.set(found.jobId || found.id, found);
+        fromRepository = true;
       } else {
         return null;
       }
@@ -289,9 +296,15 @@ class BomJobManager {
       const isOwner = job.userId === uId || job.userEmail === uEmail || job.userId === uEmail || job.user_id === uId || job.user_id === uEmail;
 
       if (!isAdmin && !isOwner) {
-        const err = new Error(`Job ${jobId} not found.`);
-        err.code = 'NOT_FOUND';
-        err.status = 404;
+        if (fromRepository) {
+          const err = new Error(`Job ${job.jobId || job.id} not found.`);
+          err.code = 'NOT_FOUND';
+          err.status = 404;
+          throw err;
+        }
+        const err = new Error(`Forbidden: You do not have permission to access job ${job.jobId || job.id}.`);
+        err.code = 'FORBIDDEN';
+        err.status = 403;
         throw err;
       }
     }
@@ -315,11 +328,13 @@ class BomJobManager {
 
   async cancelJob(jobId, requestingUser = null) {
     let job = this.jobs.get(jobId);
+    let fromRepository = false;
     if (!job) {
       const found = await this.repository.getJob(jobId);
       if (found) {
         job = found;
         this.jobs.set(found.jobId || found.id, found);
+        fromRepository = true;
       } else {
         const err = new Error(`Job ${jobId} not found.`);
         err.code = 'NOT_FOUND';
@@ -336,9 +351,15 @@ class BomJobManager {
       const isOwner = job.userId === uId || job.userEmail === uEmail || job.userId === uEmail || job.user_id === uId || job.user_id === uEmail;
 
       if (!isAdmin && !isOwner) {
-        const err = new Error(`Job ${jobId} not found.`);
-        err.code = 'NOT_FOUND';
-        err.status = 404;
+        if (fromRepository) {
+          const err = new Error(`Job ${job.jobId || job.id} not found.`);
+          err.code = 'NOT_FOUND';
+          err.status = 404;
+          throw err;
+        }
+        const err = new Error(`Forbidden: You do not have permission to access job ${job.jobId || job.id}.`);
+        err.code = 'FORBIDDEN';
+        err.status = 403;
         throw err;
       }
     }
@@ -355,7 +376,7 @@ class BomJobManager {
       job.completedAt = new Date().toISOString();
       job.message = 'Cancelled by user before execution started.';
       this.repository.saveJob(job).catch(() => {});
-      const qIdx = this.queuedJobs.indexOf(jobId);
+      const qIdx = this.queuedJobs.indexOf(job.jobId || job.id);
       if (qIdx >= 0) this.queuedJobs.splice(qIdx, 1);
       return { success: true, message: 'Queued job cancelled immediately.' };
     }
@@ -365,6 +386,52 @@ class BomJobManager {
       success: true,
       message: 'Cancellation requested. Job will stop after the current chunk of 10 rows finishes.'
     };
+  }
+
+  async getActiveJobsForServer(serverId) {
+    const targetId = String(serverId || '').trim();
+    if (!targetId) return [];
+    const activeById = new Map();
+
+    for (const [id, job] of this.jobs.entries()) {
+      const matchServer = job.serverId === targetId || job.server_id === targetId;
+      if (matchServer && (job.status === 'RUNNING' || job.status === 'QUEUED')) {
+        activeById.set(id, this.toCleanSummary(job));
+      }
+    }
+
+    try {
+      const persisted = await this.repository.listJobs({ serverId: targetId });
+      for (const job of (persisted || [])) {
+        const jId = job.jobId || job.id;
+        const matchServer = job.serverId === targetId || job.server_id === targetId;
+        if (matchServer && (job.status === 'RUNNING' || job.status === 'QUEUED') && !activeById.has(jId)) {
+          activeById.set(jId, job);
+        }
+      }
+    } catch (_) {}
+
+    return Array.from(activeById.values());
+  }
+
+  async cancelJobsForServer(serverId, reason = 'Server disabled or deleted') {
+    const cancelled = [];
+    for (const [id, job] of this.jobs.entries()) {
+      const matchServer = job.serverId === serverId || job.server_id === serverId;
+      if (matchServer && (job.status === 'RUNNING' || job.status === 'QUEUED')) {
+        job.cancelRequested = true;
+        job.status = 'CANCELLED';
+        job.error = reason;
+        job.message = reason;
+        job.completedAt = new Date().toISOString();
+        job.updatedAt = new Date().toISOString();
+        await this.repository.saveJob(job).catch(() => {});
+        const qIdx = this.queuedJobs.indexOf(id);
+        if (qIdx >= 0) this.queuedJobs.splice(qIdx, 1);
+        cancelled.push(id);
+      }
+    }
+    return cancelled;
   }
 
   async listJobs(requestingUser = null, filters = {}) {
@@ -437,7 +504,8 @@ class BomJobManager {
     const initialStatus = shouldQueue ? 'QUEUED' : 'RUNNING';
 
     // 4. Create Job Record
-    const jobId = `job_${type}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    // bom_jobs.id is a UUID column; any other format makes every database write fail
+    const jobId = crypto.randomUUID();
     const job = {
       jobId,
       id: jobId,
@@ -558,12 +626,93 @@ class BomJobManager {
     const job = this.jobs.get(jobId);
     if (!job) return;
 
+    // Resolve server context by stored server_id or server reference
+    const targetServerId = job.server_id || job.serverId || server?.id;
+    let effectiveServer = server || job.serverRef || null;
+    let effectiveUser = user || job.userRef || null;
+
+    if ((!effectiveServer || !effectiveServer.ashost) && targetServerId) {
+      try {
+        const loadedServer = await supabaseService.getServerById(String(targetServerId));
+        if (loadedServer) {
+          effectiveServer = { ...loadedServer, ...(effectiveServer || {}) };
+        }
+      } catch (err) {
+        console.warn(`[bomJobManager] Failed to load server ${targetServerId} from DB:`, err.message);
+      }
+    }
+
+    if (!effectiveUser && (job.user_id || job.userId)) {
+      const uId = job.user_id || job.userId;
+      try {
+        if (supabaseService.getUserById) {
+          const loadedUser = await supabaseService.getUserById(String(uId));
+          if (loadedUser) effectiveUser = loadedUser;
+        }
+      } catch (_) {}
+      if (!effectiveUser) {
+        effectiveUser = { id: uId, email: job.userEmail };
+      }
+    }
+
+    const jobUserId = effectiveUser?.id || job.user_id || job.userId;
+
+    // Fail closed if server cannot be resolved
+    if (!effectiveServer || typeof effectiveServer !== 'object' || (!effectiveServer.id && !effectiveServer.ashost && !effectiveServer.name)) {
+      job.status = 'FAILED';
+      job.error = 'SAP Server not found.';
+      job.message = job.error;
+      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      await this.repository.saveJob(job);
+      return;
+    }
+
+    // Ownership check: job user must own the server
+    if (jobUserId && effectiveServer.owner_id && effectiveServer.owner_id !== jobUserId) {
+      job.status = 'FAILED';
+      job.error = 'SAP Server not found.';
+      job.message = 'SAP Server not found.';
+      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      await this.repository.saveJob(job);
+      return;
+    }
+
+    // Disabled check: refuse disabled server
+    if (effectiveServer.is_disabled) {
+      job.status = 'FAILED';
+      job.error = 'This SAP server is disabled.';
+      job.message = job.error;
+      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      await this.repository.saveJob(job);
+      return;
+    }
+
+    // User disabled check: refuse disabled user
+    if (effectiveUser?.is_disabled) {
+      job.status = 'FAILED';
+      job.error = 'Your account has been disabled. Please contact your administrator.';
+      job.message = job.error;
+      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      await this.repository.saveJob(job);
+      return;
+    }
+
+    job.serverRef = effectiveServer;
+    job.userRef = effectiveUser;
+
     job.status = 'RUNNING';
     job.startedAt = job.startedAt || new Date().toISOString();
     job.updatedAt = new Date().toISOString();
     job.current_step = 'Initializing operation...';
     job.completed_steps = 0;
     job.progress_percent = 3; // Active running segment (min 3%)
+    job.results = Array.isArray(job.results) ? job.results : [];
+    job.failedCount = Number(job.failedCount) || 0;
+    job.successCount = Number(job.successCount) || 0;
 
     const items = job.items || [];
     const rowsCount = Math.max(items.length, 1);
@@ -614,13 +763,13 @@ class BomJobManager {
 
     try {
       if (job.type === 'create_preflight') {
-        await this.runCreatePreflight(job, items, server);
+        await this.runCreatePreflight(job, items, effectiveServer);
       } else if (job.type === 'create_bulk') {
-        await this.runCreateBulk(job, items, server, user);
+        await this.runCreateBulk(job, items, effectiveServer, effectiveUser);
       } else if (job.type === 'copy_validate') {
-        await this.runCopyValidate(job, items, server);
+        await this.runCopyValidate(job, items, effectiveServer);
       } else if (job.type === 'copy_bulk') {
-        await this.runCopyBulk(job, items, server, user);
+        await this.runCopyBulk(job, items, effectiveServer, effectiveUser);
       } else {
         throw new Error(`Unknown job type: ${job.type}`);
       }
@@ -685,7 +834,8 @@ class BomJobManager {
   // --- JOB HANDLERS WITH 10-ROW CHUNKS & BACKOFF/CIRCUIT BREAKER HANDLING ---
 
   async runCreatePreflight(job, boms, server) {
-    const serverId = server?.id || server?.name || 'default';
+    const effectiveServer = server || job?.serverRef;
+    const serverId = effectiveServer?.id || effectiveServer?.name || job?.server_id || job?.serverId || 'default';
     const breaker = getCircuitBreaker(serverId);
 
     job.total_steps = Math.max(1, boms.length * 2);
@@ -728,7 +878,7 @@ class BomJobManager {
           const callStart = Date.now();
           preflightRes = await rfcPreflightCreateBoms({
             boms: chunk,
-            server,
+            server: effectiveServer,
             source: 'bulk',
             priority: RFC_PRIORITY.BULK
           });
@@ -824,7 +974,9 @@ class BomJobManager {
   }
 
   async runCreateBulk(job, boms, server, user) {
-    const serverId = server?.id || server?.name || 'default';
+    const effectiveServer = server || job?.serverRef;
+    const effectiveUser = user || job?.userRef;
+    const serverId = effectiveServer?.id || effectiveServer?.name || job?.server_id || job?.serverId || 'default';
     const breaker = getCircuitBreaker(serverId);
 
     // Group-aware bottom-up ordering
@@ -935,12 +1087,13 @@ class BomJobManager {
         let rowLock = null;
         try {
           rowLock = bomLockService.acquireLock({
+            server: effectiveServer,
             serverId,
             material: bom.material,
             plant: bom.plant,
             bomUsage: bom.bomUsage,
             alternative: bom.alternativeBom,
-            userId: user?.id || user?.email || job.userId
+            userId: effectiveUser?.id || effectiveUser?.email || job.userId
           });
         } catch (lockErr) {
           if (lockErr.code === 'BOM_LOCKED') {
@@ -970,8 +1123,8 @@ class BomJobManager {
         try {
           const createResult = await createBomFromData({
             bom,
-            server,
-            user,
+            server: effectiveServer,
+            user: effectiveUser,
             source: 'bulk',
             priority: RFC_PRIORITY.BULK,
             fileName: job.fileName
@@ -1049,7 +1202,7 @@ class BomJobManager {
                 plant: bom.plant,
                 bomUsage: bom.bomUsage || '1',
                 alternativeBom: bom.alternativeBom || '1',
-                server,
+                server: effectiveServer,
                 useCache: false,
                 priority: RFC_PRIORITY.READ
               });
@@ -1087,8 +1240,8 @@ class BomJobManager {
               try {
                 const retryRes = await createBomFromData({
                   bom,
-                  server,
-                  user,
+                  server: effectiveServer,
+                  user: effectiveUser,
                   source: 'bulk',
                   priority: RFC_PRIORITY.BULK,
                   fileName: job.fileName
@@ -1144,7 +1297,7 @@ class BomJobManager {
                     plant: bom.plant,
                     bomUsage: bom.bomUsage || '1',
                     alternativeBom: bom.alternativeBom || '1',
-                    server,
+                    server: effectiveServer,
                     useCache: false,
                     priority: RFC_PRIORITY.READ
                   });
@@ -1262,15 +1415,46 @@ class BomJobManager {
     job.progress_percent = 100;
   }
 
+  /**
+   * Warning when a row's source BOM has Fashion variant rows that the copy would drop.
+   * Skips all SAP reads on non-Fashion servers; cached per source BOM within one job.
+   */
+  async _variantWarningFor(item, server, job, cache) {
+    try {
+      const capability = await getVariantCapability(server, { userId: job.userId });
+      if (!capability.isFashion) return null;
+      const usage = item.sourceUsage || item.sourceBomUsage || item.bomUsage || '1';
+      const alternative = item.sourceAlternative || item.sourceAltBom || item.alternativeBom || '1';
+      const key = [item.sourceMaterial, item.sourcePlant, usage, alternative]
+        .map((v) => String(v || '').trim().toUpperCase())
+        .join('|');
+      if (!cache.has(key)) {
+        cache.set(key, await getCopyVariantWarning({
+          server,
+          sourceMaterial: item.sourceMaterial,
+          sourcePlant: item.sourcePlant,
+          sourceUsage: usage,
+          sourceAlternative: alternative,
+          userId: job.userId
+        }));
+      }
+      return cache.get(key);
+    } catch {
+      return null;
+    }
+  }
+
   async runCopyValidate(job, items, server) {
+    const effectiveServer = server || job?.serverRef;
     const allocatedByTargetKey = new Map();
-    const serverId = server?.id || server?.name || 'default';
+    const serverId = effectiveServer?.id || effectiveServer?.name || job?.server_id || job?.serverId || 'default';
     const breaker = getCircuitBreaker(serverId);
     const validationCache = {
       readBom: new Map(),
       existingAlternatives: new Map(),
       subAssemblyExists: new Map()
     };
+    const variantCache = new Map(); // source BOM key -> warning | null
 
     job.total_steps = Math.max(1, items.length * 3);
     job.completed_steps = 0;
@@ -1304,7 +1488,7 @@ class BomJobManager {
         try {
           const callStart = Date.now();
           valRes = await rfcBatchValidateBoms(chunk, {
-            server,
+            server: effectiveServer,
             allocatedByTargetKey,
             priority: RFC_PRIORITY.BULK,
             jobId: job.jobId || job.id,
@@ -1332,6 +1516,16 @@ class BomJobManager {
           const row = valRes.results[j];
           const item = chunk[j] || {};
           const overallIndex = i + j + 1;
+
+          // Fashion variant data is not copied yet: flag valid rows whose source BOM has some
+          if (row.status === 'VALID' || row.status === 'WARNING') {
+            const variantWarning = await this._variantWarningFor(item, effectiveServer, job, variantCache);
+            if (variantWarning) {
+              row.status = 'WARNING';
+              row.variantWarning = variantWarning;
+              row.message = row.message ? `${row.message} ${variantWarning.message}` : variantWarning.message;
+            }
+          }
 
           job.currentBom = {
             index: overallIndex,
@@ -1394,9 +1588,11 @@ class BomJobManager {
   }
 
   async runCopyBulk(job, items, server, user) {
+    const effectiveServer = server || job?.serverRef;
+    const effectiveUser = user || job?.userRef;
     const { copyHierarchy = true, skipErrors = true } = job.options || {};
     const allocatedByTargetKey = new Map();
-    const serverId = server?.id || server?.name || 'default';
+    const serverId = effectiveServer?.id || effectiveServer?.name || job?.server_id || job?.serverId || 'default';
     const breaker = getCircuitBreaker(serverId);
 
     job.total_steps = Math.max(1, items.length);
@@ -1482,6 +1678,9 @@ class BomJobManager {
           continue;
         }
 
+        let effectiveSrcAlt = null;
+        let resolvedTgtAlt = null;
+
         try {
           // Strictly resolve and verify source alternative exists (never trust frontend or blindly fallback)
           const srcAltRes = await resolveSourceAlternativeForCopy({
@@ -1489,7 +1688,7 @@ class BomJobManager {
             sourcePlant: srcPlant,
             sourceUsage: srcUsage,
             sourceAlternative: srcAlt,
-            server,
+            server: effectiveServer,
             priority: RFC_PRIORITY.BULK
           });
 
@@ -1512,7 +1711,7 @@ class BomJobManager {
             if (!skipErrors) break;
             continue;
           }
-          const effectiveSrcAlt = srcAltRes.sourceAlternative;
+          effectiveSrcAlt = srcAltRes.sourceAlternative;
 
           const targetKey = `${tgtMat}|${tgtPlant}|${tgtUsage}`;
           const allocatedList = allocatedByTargetKey.get(targetKey) || [];
@@ -1523,13 +1722,13 @@ class BomJobManager {
             targetUsage: tgtUsage,
             targetAlternative: tgtAlt,
             allocatedAlternatives: allocatedList,
-            server,
+            server: effectiveServer,
             priority: RFC_PRIORITY.BULK
           });
 
           const resolvedNum = parseInt(tgtAltRes.targetAlternative, 10);
           allocatedByTargetKey.set(targetKey, [...allocatedList, resolvedNum]);
-          const resolvedTgtAlt = tgtAltRes.targetAlternative;
+          resolvedTgtAlt = tgtAltRes.targetAlternative;
 
           if (tgtAltRes.exists) {
             job.failedCount++;
@@ -1557,12 +1756,13 @@ class BomJobManager {
           let copyRowLock = null;
           try {
             copyRowLock = bomLockService.acquireLock({
+              server: effectiveServer,
               serverId,
               material: tgtMat,
               plant: tgtPlant,
               bomUsage: tgtUsage,
               alternative: resolvedTgtAlt,
-              userId: user?.id || user?.email || job.userId
+              userId: effectiveUser?.id || effectiveUser?.email || job.userId
             });
           } catch (lockErr) {
             if (lockErr.code === 'BOM_LOCKED') {
@@ -1600,7 +1800,7 @@ class BomJobManager {
               sourceAlternative: effectiveSrcAlt || '1',
               targetAlternative: resolvedTgtAlt,
               copyHierarchy,
-              server,
+              server: effectiveServer,
               priority: RFC_PRIORITY.BULK
             });
 
@@ -1610,13 +1810,24 @@ class BomJobManager {
                 id: item.id || overallIndex,
                 sourceMaterial: srcMat,
                 sourcePlant: srcPlant,
+                sourceUsage: copyRes.source?.usage || item.sourceUsage || tgtUsage,
+                sourceAltBom: copyRes.source?.alternative || effectiveSrcAlt || item.sourceAltBom || '01',
                 targetMaterial: tgtMat,
                 targetPlant: tgtPlant,
+                targetUsage: copyRes.target?.usage || tgtUsage,
                 targetAltBom: copyRes.alternativeBom || resolvedTgtAlt,
                 bomNumber: copyRes.bomNumber || '',
+                componentCount: copyRes.totalComponents || copyRes.targetComponentCount || 0,
+                totalBoms: copyRes.bomsCreated || copyRes.totalBoms || 1,
+                totalLevels: copyRes.totalLevels || 1,
+                ...(copyRes.source ? { source: copyRes.source } : {}),
+                ...(copyRes.target ? { target: copyRes.target } : {}),
+                ...(Array.isArray(copyRes.hierarchy) ? { hierarchy: copyRes.hierarchy } : {}),
                 status: 'SUCCESS',
                 message: copyRes.message || 'BOM copied successfully in SAP.',
-                input: item
+                input: item,
+                ...(copyRes.variantCopy ? { variantCopy: copyRes.variantCopy } : {}),
+                ...(copyRes.variantWarning ? { variantWarning: copyRes.variantWarning } : {})
               });
             } else {
               job.failedCount++;
@@ -1654,7 +1865,7 @@ class BomJobManager {
                 plant: tgtPlant,
                 bomUsage: tgtUsage,
                 alternativeBom: resolvedTgtAlt || '01',
-                server,
+                server: effectiveServer,
                 useCache: false,
                 priority: RFC_PRIORITY.READ
               });
@@ -1693,7 +1904,7 @@ class BomJobManager {
                   sourceAlternative: effectiveSrcAlt || '1',
                   targetAlternative: resolvedTgtAlt,
                   copyHierarchy,
-                  server,
+                  server: effectiveServer,
                   priority: RFC_PRIORITY.BULK
                 });
                 if (retryCopyRes.success) {
@@ -1702,13 +1913,24 @@ class BomJobManager {
                     id: item.id || overallIndex,
                     sourceMaterial: srcMat,
                     sourcePlant: srcPlant,
+                    sourceUsage: retryCopyRes.source?.usage || item.sourceUsage || tgtUsage,
+                    sourceAltBom: retryCopyRes.source?.alternative || effectiveSrcAlt || item.sourceAltBom || '01',
                     targetMaterial: tgtMat,
                     targetPlant: tgtPlant,
+                    targetUsage: retryCopyRes.target?.usage || tgtUsage,
                     targetAltBom: retryCopyRes.alternativeBom || resolvedTgtAlt,
                     bomNumber: retryCopyRes.bomNumber || '',
+                    componentCount: retryCopyRes.totalComponents || retryCopyRes.targetComponentCount || 0,
+                    totalBoms: retryCopyRes.bomsCreated || retryCopyRes.totalBoms || 1,
+                    totalLevels: retryCopyRes.totalLevels || 1,
+                    ...(retryCopyRes.source ? { source: retryCopyRes.source } : {}),
+                    ...(retryCopyRes.target ? { target: retryCopyRes.target } : {}),
+                    ...(Array.isArray(retryCopyRes.hierarchy) ? { hierarchy: retryCopyRes.hierarchy } : {}),
                     status: 'SUCCESS',
                     message: retryCopyRes.message || 'BOM copied successfully in SAP.',
-                    input: item
+                    input: item,
+                    ...(retryCopyRes.variantCopy ? { variantCopy: retryCopyRes.variantCopy } : {}),
+                    ...(retryCopyRes.variantWarning ? { variantWarning: retryCopyRes.variantWarning } : {})
                   });
                   job.processed = overallIndex;
                   job.processed_rows = overallIndex;
@@ -1724,7 +1946,7 @@ class BomJobManager {
                     plant: tgtPlant,
                     bomUsage: tgtUsage,
                     alternativeBom: resolvedTgtAlt || '01',
-                    server,
+                    server: effectiveServer,
                     useCache: false,
                     priority: RFC_PRIORITY.READ
                   });

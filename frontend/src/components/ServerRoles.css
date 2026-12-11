@@ -1,0 +1,327 @@
+/* ============================================================================
+   SERVER MANAGEMENT ROLES — Scoped Styles (.rx-srv-*)
+   Uses strictly design tokens from ../tokens.css; zero bare element selectors.
+   ============================================================================ */
+
+.rx-srv-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  margin-bottom: var(--space-12);
+  flex-wrap: wrap;
+}
+
+.rx-srv-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+}
+
+.rx-srv-search-wrap {
+  max-width: var(--size-sidebar-width-expanded);
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.rx-srv-note-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  background-color: var(--color-info-bg);
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-10) var(--space-12);
+  margin-bottom: var(--space-14);
+  color: var(--color-navy-900);
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-normal);
+}
+
+.rx-srv-error-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  background-color: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-10) var(--space-12);
+  margin-bottom: var(--space-14);
+  color: var(--color-danger);
+  font-size: var(--font-size-13);
+}
+
+.rx-srv-badge-assigned {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-badge);
+  background-color: var(--color-blue-100);
+  border: 1px solid var(--color-blue-200);
+  color: var(--color-blue-700);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.rx-srv-badge-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-badge);
+  background-color: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.rx-srv-runs-as {
+  display: block;
+  margin-top: var(--space-4);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+}
+
+.rx-srv-assigned-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: center;
+  margin-top: var(--space-4);
+}
+
+.rx-srv-assigned-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
+  color: var(--color-text);
+  font-size: var(--font-size-12);
+  max-width: 100%;
+}
+
+.rx-srv-assigned-chip-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rx-srv-chip-revoke {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+
+.rx-srv-chip-revoke:hover {
+  color: var(--color-danger);
+}
+
+.rx-srv-readonly-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-12);
+  white-space: nowrap;
+}
+
+.rx-srv-counts-card {
+  margin-top: var(--space-20);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.rx-srv-counts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
+  background-color: var(--card-header-bg);
+  border-bottom: 1px solid var(--card-header-border);
+  flex-wrap: wrap;
+}
+
+.rx-srv-counts-title {
+  margin: 0;
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-bold);
+  color: var(--card-header-text);
+}
+
+.rx-srv-counts-subtitle {
+  margin: 0;
+  font-size: var(--font-size-12);
+  color: var(--card-header-subtext);
+}
+
+.rx-srv-assign-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-height: var(--size-sidebar-width-expanded);
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-8);
+  background-color: var(--color-surface-subtle);
+}
+
+.rx-srv-assign-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  cursor: pointer;
+}
+
+.rx-srv-assign-row:hover {
+  border-color: var(--color-blue-200);
+  background-color: var(--color-blue-50);
+}
+
+.rx-srv-assign-user {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  flex: 1;
+}
+
+.rx-srv-assign-checkbox {
+  width: var(--space-16);
+  height: var(--space-16);
+  accent-color: var(--sap-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rx-srv-assign-email {
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rx-srv-assign-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  margin-bottom: var(--space-8);
+  font-size: var(--font-size-12);
+  color: var(--color-text-secondary);
+}
+
+.rx-srv-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.rx-srv-name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.rx-srv-default-pill {
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-blue-700);
+  background-color: var(--color-blue-100);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-badge);
+}
+
+.rx-srv-action-btn-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+}
+
+.rx-srv-icon-btn {
+  width: var(--space-28);
+  height: var(--space-28);
+  min-width: var(--space-28);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.rx-srv-icon-btn:hover {
+  border-color: var(--color-blue-400);
+  background-color: var(--color-blue-50);
+}
+
+.rx-srv-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rx-srv-chip-assigned {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-badge);
+  background-color: var(--color-blue-100);
+  border: 1px solid var(--color-blue-200);
+  color: var(--color-blue-700);
+  font-size: var(--font-size-11);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .rx-srv-chip-assigned {
+    display: none;
+  }
+
+  .rx-srv-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rx-srv-search-wrap {
+    max-width: 100%;
+  }
+
+  .rx-srv-toolbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

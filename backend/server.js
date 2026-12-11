@@ -8,7 +8,6 @@ import dotenv from 'dotenv';
 import authRoutes from './routes/auth.js';
 import businessPartnerRoutes from './routes/businessPartners.js';
 import entitiesRoutes from './routes/entities.js';
-import chatRoutes, { TOOLS } from './routes/chat.js';
 import debugRoutes from './routes/debug.js';
 import knowledgeBaseRoutes from './routes/knowledgeBase.js';
 import bomRoutes from './routes/bom.js';
@@ -17,33 +16,40 @@ import materialsRoutes from './routes/materials.js';
 import plantRoutes from './routes/plants.js';
 import storageLocationRoutes from './routes/storageLocations.js';
 import bomUsagesRoutes from './routes/bomUsages.js';
+import { createValueHelpRouter } from './routes/bomValueHelp.js';
+import serverRoutes from './routes/servers.js';
 import adminRoutes from './routes/admin.js';
 import adminLogsRoutes from './routes/adminLogs.js';
 import clientLogsRoutes from './routes/clientLogs.js';
+import myActivityRoutes from './routes/myActivity.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { recordRouteError } from './utils/auditHelper.js';
 import { sendFriendlyError } from './utils/friendlyError.js';
 import { requireAuth } from './middleware/auth.js';
-import { supabaseService, verifyDatabaseConfiguration, warmupDatabaseConnection } from './services/supabaseClient.js';
+import { requireServerOwner } from './middleware/serverOwnership.js';
+import { supabaseService, verifyDatabaseConfiguration, warmupDatabaseConnection, measureSupabaseLatency } from './services/supabaseClient.js';
 import { bomJobManager } from './services/bomJobManager.js';
 import dns from 'dns';
+import crypto from 'crypto';
 
 // Ensure IPv4 resolution takes precedence to avoid dual-stack/IPv6 lookup delays
 if (typeof dns.setDefaultResultOrder === 'function') {
   dns.setDefaultResultOrder('ipv4first');
 }
 import { enforceHttps, safeLogger } from './middleware/security.js';
-import { verifyAllToolsSafety } from './config/riskLevels.js';
 import { listSystems, DEFAULT_SYSTEM, getSystemConfig } from './config/systemRegistry.js';
 import { validateEncryptionKey } from './utils/crypto.js';
 import { MODULE_REGISTRY, ALL_BOM_APPS } from './config/modules.js';
 
 // Load environment configuration
-dotenv.config();
-console.log("SAP_DEV_URL loaded as:", process.env.SAP_DEV_URL);
-
-// Startup safety verification: Strictly enforce Level 4 tool blocking and confirmation gates
-verifyAllToolsSafety(TOOLS);
+const __serverDir = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__serverDir, '.env') });
+// Never fall back to a key that ships with the code: saved SAP passwords would be
+// readable by anyone with the source. Automated tests get a throwaway random key;
+// every other environment must set ENCRYPTION_KEY or startup stops below.
+if (!process.env.ENCRYPTION_KEY && process.env.NODE_ENV === 'test') {
+  process.env.ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+}
 
 // Security startup check: Validate AES-256-GCM encryption key is configured
 validateEncryptionKey(true);
@@ -94,7 +100,7 @@ app.use(cors({
   origin: allowedOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-server-id', 'X-Server-Id', 'x-request-id', 'X-Request-Id']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-sap-server-id', 'X-SAP-Server-Id', 'x-request-id', 'X-Request-Id']
 }));
 
 // API Routes
@@ -102,9 +108,9 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/admin/logs', adminLogsRoutes);
 app.use('/api/logs', clientLogsRoutes);
+app.use('/api/me/activity', myActivityRoutes);
 app.use('/api/business-partners', businessPartnerRoutes);
 app.use('/api/entities', entitiesRoutes);
-app.use('/api/chat', chatRoutes);
 app.use('/api/debug', debugRoutes);
 app.use('/api/knowledge-base', knowledgeBaseRoutes);
 app.use('/api/bom', bomRoutes);
@@ -113,20 +119,9 @@ app.use('/api/materials', materialsRoutes);
 app.use('/api/plants', plantRoutes);
 app.use('/api/storage-locations', storageLocationRoutes);
 app.use('/api/bom-usages', bomUsagesRoutes);
-
-// Server Permission & Discovery endpoint (returns permitted servers for logged-in user)
-app.get('/api/servers/available', requireAuth, async (req, res) => {
-  try {
-    const servers = await supabaseService.getAvailableServersForUser(req.user.id, req.user.role);
-    return res.status(200).json({
-      success: true,
-      servers
-    });
-  } catch (err) {
-    console.error('Error fetching available servers:', err.message);
-    return res.status(500).json({ error: 'Failed to retrieve permitted servers' });
-  }
-});
+app.use('/api/bom-statuses', createValueHelpRouter('bomStatus'));
+app.use('/api/bom-item-categories', createValueHelpRouter('itemCategory'));
+app.use('/api/servers', serverRoutes);
 
 // Module listing endpoint: Returns all registered modules for admin; only permitted modules for non-admins
 app.get('/api/modules', requireAuth, async (req, res) => {
@@ -159,38 +154,16 @@ app.get('/api/modules', requireAuth, async (req, res) => {
   }
 });
 
-// Server Modules endpoint: Returns enabled modules for a server the user can access
-app.get('/api/servers/:id/modules', requireAuth, async (req, res) => {
+// Server Modules endpoint: Returns enabled modules for a server the user owns
+app.get('/api/servers/:id/modules', requireAuth, requireServerOwner, async (req, res) => {
   const { id } = req.params;
   try {
-    // Admin bypass: Admin sees all registered modules independent of server existence or DB rows
-    if (req.user.role === 'admin') {
-      return res.status(200).json({
-        success: true,
-        serverId: id,
-        modules: MODULE_REGISTRY.map((m) => m.key),
-        permissions: [...ALL_BOM_APPS]
-      });
-    }
-
-    const accessCheck = await supabaseService.checkUserServerAccess(
-      req.user.id,
-      id,
-      req.user.role
-    );
-
-    if (!accessCheck.permitted) {
-      return res.status(403).json({
-        error: accessCheck.reason || 'Access denied: You do not have permission for this SAP server.'
-      });
-    }
-
     const modules = await supabaseService.getServerModules(id);
     return res.status(200).json({
       success: true,
       serverId: id,
       modules,
-      permissions: accessCheck.permissions || []
+      permissions: [...ALL_BOM_APPS]
     });
   } catch (err) {
     console.error('Error fetching server modules:', err.message);
@@ -212,6 +185,26 @@ app.get('/api/health', (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     mockMode: process.env.USE_MOCK_SAP !== 'false'
+  });
+});
+
+// Readiness probe measuring Supabase round-trip latency
+app.get('/api/health/ready', async (req, res) => {
+  const result = await measureSupabaseLatency();
+  console.log(`[/api/health/ready] Supabase round-trip time: ${result.latencyMs}ms (${result.ok ? 'connected' : result.error})`);
+  if (!result.ok) {
+    return res.status(503).json({
+      status: 'not_ready',
+      database: 'error',
+      latencyMs: result.latencyMs,
+      error: result.error
+    });
+  }
+  return res.status(200).json({
+    status: 'ready',
+    database: 'connected',
+    latencyMs: result.latencyMs,
+    timestamp: new Date().toISOString()
   });
 });
 

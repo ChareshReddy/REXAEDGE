@@ -9,6 +9,7 @@ import {
   rfcDeleteBom,
   rfcBatchValidateBoms,
   rfcBatchCopyBoms,
+  rfcGetBomAlternatives,
   rfcGetBomDisplayData,
   verifyCopiedBomHierarchy,
   pingRfcServer,
@@ -30,11 +31,48 @@ import { recordRouteAudit } from '../utils/auditHelper.js';
 import { sendFriendlyError } from '../utils/friendlyError.js';
 import { bomJobManager, MAX_BOMS } from '../services/bomJobManager.js';
 import { bomLockService } from '../services/bomLockService.js';
+import { requireServerOwner } from '../middleware/serverOwnership.js';
+import { buildCopyBomProposal, buildDeleteBomProposal } from '../services/bomProposalService.js';
+import { executePlannedBomChanges } from '../services/changeBomRunner.js';
+import {
+  getVariantCapability,
+  checkHeaderMaterialVariants,
+  readBomVariants,
+  getItemVariantCounts,
+  getCopyVariantWarning,
+  readVariantMatrix,
+  testSaveBomVariants,
+  saveBomVariants
+} from '../services/bomVariantService.js';
+import crypto from 'crypto';
 
 const router = express.Router();
 
-// Enforce authentication and BOM module enablement on all BOM routes
+// Route-level JSON parser for bulk jobs: 5MB payload limit with user-friendly 413 error
+const jobsStartJsonParser = express.json({ limit: '5mb' });
+
+const parseJobsStartBody = (req, res, next) => {
+  jobsStartJsonParser(req, res, (err) => {
+    if (err) {
+      if (err.status === 413 || err.statusCode === 413 || err.type === 'entity.too.large') {
+        return res.status(413).json({
+          success: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'The uploaded file/payload exceeds the 5 MB limit. Please split your data into smaller batches.'
+        });
+      }
+      return next(err);
+    }
+    next();
+  });
+};
+
+// Pre-parse JSON for /jobs/start so req.body is populated when requireServerOwner runs
+router.use('/jobs/start', parseJobsStartBody);
+
+// Enforce authentication, server ownership, and BOM module enablement on all BOM routes
 router.use(requireAuth);
+router.use(requireServerOwner);
 router.use(requireModuleAccess(MODULE_KEYS.BOM));
 
 /**
@@ -157,6 +195,53 @@ router.post('/validate-source', requireAppPermission(['bom.validate', 'bom.copy'
 });
 
 /**
+ * POST /api/bom/alternatives
+ * Fast lightweight lookup of BOM alternatives with header data (MAST + STKO, no STAS/STPO).
+ */
+router.post('/alternatives', requireAppPermission(['bom.display', 'bom.change', 'bom.create']), async (req, res) => {
+  try {
+    const { material, plant, bomUsage, skipCache } = req.body || {};
+    const result = await rfcGetBomAlternatives({
+      material,
+      plant,
+      bomUsage,
+      skipCache: Boolean(skipCache),
+      server: req.selectedServer
+    });
+
+    recordRouteAudit(req, {
+      action: 'bom.alternatives',
+      feature: 'bom',
+      target: `${material}/${plant}`,
+      status: result.success ? 'success' : 'failed',
+      message: result.success ? 'BOM alternatives retrieved successfully' : (result.message || 'Alternatives lookup failed'),
+      details: { material, plant, bomUsage }
+    });
+
+    if (!result.success && result.errorCode === 'BOM_NOT_FOUND') {
+      return res.status(404).json(result);
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    recordRouteAudit(req, {
+      action: 'bom.alternatives',
+      feature: 'bom',
+      target: req.body?.material ? `${req.body.material}/${req.body.plant || ''}` : 'unknown',
+      status: 'failed',
+      message: err.message
+    });
+    if (err.code === 'INVALID_INPUT') {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_INPUT',
+        message: err.message
+      });
+    }
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
  * POST /api/bom/read
  * Serves Single Level Display BOM for BOM Hierarchy Explorer.
  */
@@ -208,6 +293,7 @@ router.post('/create', requireAppPermission('bom.create'), async (req, res) => {
     const userId = req.user?.id || req.user?.email || 'anonymous';
 
     const result = await bomLockService.withLock({
+      server: req.selectedServer,
       serverId,
       material,
       plant,
@@ -263,6 +349,404 @@ router.post('/create', requireAppPermission('bom.create'), async (req, res) => {
 });
 
 /**
+ * POST /api/bom/change
+ * Changes an existing Material BOM with automatic CS02 multi-step splitting.
+ */
+router.post('/change', requireAppPermission(['bom.change', 'bom.create']), async (req, res) => {
+  try {
+    const {
+      material,
+      plant,
+      bomUsage = '1',
+      alternativeBom = '1',
+      changeNo,
+      validFrom,
+      header = {},
+      items = [],
+      retryPlan = null
+    } = req.body || {};
+
+    if (!material || !String(material).trim()) {
+      return res.status(400).json({ error: 'Material number is required.', code: 'MISSING_FIELD' });
+    }
+    if (!plant || !String(plant).trim()) {
+      return res.status(400).json({ error: 'Plant code is required.', code: 'MISSING_FIELD' });
+    }
+
+    const isMockSap = process.env.USE_MOCK_SAP === 'true';
+    const hasHeaderChanges = Boolean(
+      (header.baseQty !== undefined && header.baseQty !== null && String(header.baseQty).trim() !== '') ||
+      (header.bomStatus !== undefined && header.bomStatus !== null && String(header.bomStatus).trim() !== '') ||
+      (header.headerText !== undefined && header.headerText !== null && String(header.headerText).trim() !== '')
+    );
+    const hasItemChanges = Array.isArray(items) && items.length > 0;
+    const hasRetryPlan = Boolean(retryPlan && Array.isArray(retryPlan.remainingSteps) && retryPlan.remainingSteps.length > 0);
+
+    if (!hasHeaderChanges && !hasItemChanges && !hasRetryPlan) {
+      return res.status(400).json({
+        error: 'No changes detected. BOM remains unchanged.',
+        code: 'NO_CHANGES'
+      });
+    }
+
+    // Component validation before write: validate component materials and quantities > 0
+    const itemsToValidate = hasRetryPlan
+      ? retryPlan.remainingSteps.flatMap((s) => {
+          const base = Array.isArray(s.items) ? s.items : [];
+          if (s.deferredTarget?.edit) {
+            return [...base, {
+              changeType: 'CHANGE',
+              component: s.deferredTarget.component,
+              quantity: s.deferredTarget.edit.quantity
+            }];
+          }
+          return base;
+        })
+      : (hasItemChanges ? items : []);
+
+    if (itemsToValidate.length > 0) {
+      const validationErrors = [];
+      for (const itm of itemsToValidate) {
+        const type = String(itm.changeType || '').toUpperCase();
+        if (type === 'ADD' || type === 'CHANGE') {
+          if (!itm.component || !String(itm.component).trim()) {
+            validationErrors.push('Component material number is required.');
+          }
+          if (itm.quantity !== undefined && (isNaN(Number(itm.quantity)) || Number(itm.quantity) <= 0)) {
+            validationErrors.push(`Component ${itm.component || ''}: Quantity must be greater than 0.`);
+          }
+          // Mock data only: these names stand in for unmaintained materials. On a real
+          // SAP system, SAP itself reports materials that are not maintained in the plant.
+          if (isMockSap && (String(itm.component).toUpperCase().includes('INVALID') || String(itm.component).toUpperCase().includes('NOT_MAINTAINED'))) {
+            validationErrors.push(`Material ${itm.component} is not maintained in plant ${plant}.`);
+          }
+        }
+      }
+      if (validationErrors.length > 0) {
+        return res.status(400).json({
+          error: validationErrors.join(' | '),
+          code: 'VALIDATION_ERROR',
+          errors: validationErrors
+        });
+      }
+    }
+
+    const serverId = req.selectedServer?.id || 'default';
+    const userId = req.user?.id || req.user?.email || 'anonymous';
+
+    const result = await bomLockService.withLock({
+      server: req.selectedServer,
+      serverId,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      userId
+    }, async () => {
+      return await executePlannedBomChanges({
+        material,
+        plant,
+        bomUsage,
+        alternativeBom,
+        changeNo,
+        validFrom,
+        header,
+        items,
+        retryPlan,
+        server: req.selectedServer,
+        user: req.user,
+        // Test hooks are honoured only against mock SAP data, never on a real system
+        ...(isMockSap ? {
+          simulateOutcomeUnknown: Boolean(req.body.simulateOutcomeUnknown),
+          simulateIncompatibleCall: Boolean(req.body.simulateIncompatibleCall),
+          simulateSapBusinessError: req.body.simulateSapBusinessError,
+          simulateStepFailureAt: req.body.simulateStepFailureAt
+        } : {}),
+        req
+      });
+    });
+
+    const isSuccess = Boolean(result.success);
+    const auditSteps = Array.isArray(result.steps)
+      ? result.steps.map((s) => ({
+          stepNumber: s.stepNumber,
+          description: s.description,
+          status: s.status,
+          code: s.code || null,
+          message: s.sapMessage || s.message || null
+        }))
+      : [];
+
+    recordRouteAudit(req, {
+      action: 'bom.change',
+      feature: 'bom',
+      target: `${material}/${plant}`,
+      status: isSuccess ? 'success' : (result.code === 'WRITE_OUTCOME_UNKNOWN' ? 'unknown' : 'failed'),
+      message: result.message || (isSuccess ? 'BOM changed successfully' : 'BOM change failed'),
+      details: {
+        material,
+        plant,
+        bomUsage,
+        alternativeBom,
+        partial: Boolean(result.partial),
+        totalSteps: result.totalSteps || auditSteps.length,
+        completedSteps: result.completedSteps || 0,
+        steps: auditSteps,
+        summary: result.summary
+      }
+    });
+
+    if (isSuccess || result.partial) {
+      auditLogger.logAction({
+        user: req.user.email,
+        sapUsername: req.user.email,
+        system: req.selectedServer?.name || 'SAP-BOM',
+        actionType: 'change',
+        entityKey: 'bom',
+        recordId: `${material}/${plant}`,
+        task: result.partial
+          ? `Change BOM ${material} in plant ${plant} (partial: ${result.completedSteps}/${result.totalSteps} steps)`
+          : `Change BOM ${material} in plant ${plant}`,
+        afterValues: {
+          material,
+          plant,
+          bomUsage,
+          alternativeBom,
+          partial: Boolean(result.partial),
+          steps: auditSteps,
+          summary: result.summary
+        }
+      });
+    }
+
+    const statusCode = isSuccess
+      ? 200
+      : (result.partial
+        ? 207
+        : (result.code === 'WRITE_OUTCOME_UNKNOWN'
+          ? 202
+          : (result.code === 'BOM_LOCKED' ? 409 : 400)));
+    return res.status(statusCode).json(result);
+  } catch (err) {
+    if (err.name === 'BomLockError' || err.code === 'BOM_LOCKED') {
+      const isSapLock = String(err.message || '').includes('locked in SAP');
+      return res.status(409).json({
+        success: false,
+        code: 'BOM_LOCKED',
+        error: err.message,
+        message: err.message,
+        retryable: !isSapLock
+      });
+    }
+    recordRouteAudit(req, {
+      action: 'bom.change',
+      feature: 'bom',
+      target: req.body?.material ? `${req.body.material}/${req.body.plant || ''}` : 'unknown',
+      status: 'failed',
+      message: err.message
+    });
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * GET /api/bom/variant-capability
+ * Whether the selected server is a SAP Fashion system and which variant writers exist.
+ * Writing variant data is not supported yet (canCopyVariants is always false).
+ */
+router.get('/variant-capability', requireAppPermission('bom.*'), async (req, res) => {
+  try {
+    const capability = await getVariantCapability(req.selectedServer, {
+      user: req.user,
+      refresh: req.query?.refresh === '1'
+    });
+    return res.status(200).json({ success: true, ...capability });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants
+ * Read-only: variant (size/colour deviation quantity) rows of one BOM alternative.
+ * Returns isFashion=false (and no rows) on systems without SAP Fashion Management.
+ */
+router.post('/variants', requireAppPermission('bom.display'), async (req, res) => {
+  try {
+    const { material, plant, bomUsage = '1', alternativeBom = '1' } = req.body || {};
+    if (!material || !plant) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material and plant are required.' });
+    }
+    const result = await readBomVariants({
+      server: req.selectedServer,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      user: req.user
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants/item-counts
+ * Cheap count check per BOM alternative returning itemCounts by POSNR.
+ */
+router.post('/variants/item-counts', requireAppPermission(['bom.change', 'bom.display']), async (req, res) => {
+  try {
+    const { material, plant, bomUsage = '1', alternativeBom = '1' } = req.body || {};
+    if (!material || !plant) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material and plant are required.' });
+    }
+    const result = await getItemVariantCounts({
+      server: req.selectedServer,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      user: req.user
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants/header-check
+ * Checks server variant support (FSH_BOM_VD + read/save functions) and whether header material has variants in SAP.
+ */
+router.post('/variants/header-check', requireAppPermission(['bom.create', 'bom.change', 'bom.display']), async (req, res) => {
+  try {
+    const { material, plant = '' } = req.body || {};
+    if (!material || !String(material).trim()) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material is required.' });
+    }
+    const result = await checkHeaderMaterialVariants({
+      server: req.selectedServer,
+      material,
+      plant,
+      user: req.user
+    });
+    return res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants/matrix
+ * Deviation quantity matrix of one BOM item (SAP "Deviation Quantity" screen):
+ * component variants × header variants.
+ */
+router.post('/variants/matrix', requireAppPermission(['bom.create', 'bom.change', 'bom.display']), async (req, res) => {
+  try {
+    const { material, plant, bomUsage = '1', alternativeBom = '1', item, component, quantity, unit, skipStoredRows = false } = req.body || {};
+    if (!material || !plant || !item) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material, plant and item are required.' });
+    }
+    const matrix = await readVariantMatrix({
+      server: req.selectedServer,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      item: String(item),
+      component,
+      quantity,
+      unit,
+      skipStoredRows: Boolean(skipStoredRows),
+      user: req.user
+    });
+    return res.status(200).json({ success: true, ...matrix });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants/validate
+ * Run test validation (IV_TEST='X') once per edited item before confirm.
+ */
+router.post('/variants/validate', requireAppPermission('bom.change'), async (req, res) => {
+  try {
+    const { material, plant, bomUsage = '1', alternativeBom = '1', items = [] } = req.body || {};
+    if (!material || !plant) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material and plant are required.' });
+    }
+    const result = await testSaveBomVariants({
+      server: req.selectedServer,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      items,
+      user: req.user
+    });
+    return res.status(result.success ? 200 : 400).json(result);
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/variants/save
+ * Change BOM variant save: lock BOM, save once per edited item, read-back verification, audit log, release lock.
+ */
+router.post('/variants/save', requireAppPermission('bom.change'), async (req, res) => {
+  try {
+    const { material, plant, bomUsage = '1', alternativeBom = '1', items = [] } = req.body || {};
+    if (!material || !plant || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, code: 'MISSING_FIELD', message: 'Material, plant and edited items are required.' });
+    }
+    const result = await saveBomVariants({
+      server: req.selectedServer,
+      material,
+      plant,
+      bomUsage,
+      alternative: alternativeBom,
+      items,
+      user: req.user,
+      req
+    });
+
+    recordRouteAudit(req, {
+      action: 'bom.change_variants',
+      feature: 'bom',
+      target: `${material}/${plant}`,
+      status: result.success ? (result.allSaved ? 'success' : 'partial') : 'failed',
+      message: result.allSaved
+        ? `Successfully saved variant deviation quantities for ${result.savedCount} item(s)`
+        : `Variant deviation save: ${result.savedCount} saved, ${result.failedCount} failed`,
+      details: {
+        material,
+        plant,
+        bomUsage,
+        alternativeBom,
+        savedCount: result.savedCount,
+        failedCount: result.failedCount,
+        notAttemptedCount: result.notAttemptedCount
+      }
+    });
+
+    const statusCode = result.success ? 200 : 400;
+    return res.status(statusCode).json(result);
+  } catch (err) {
+    recordRouteAudit(req, {
+      action: 'bom.change_variants',
+      feature: 'bom',
+      target: req.body?.material ? `${req.body.material}/${req.body.plant || ''}` : 'unknown',
+      status: 'failed',
+      message: err.message
+    });
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
  * POST /api/bom/hierarchy
  * Serves Multi-Level component tree for BOM Hierarchy Explorer.
  */
@@ -303,6 +787,83 @@ router.post('/hierarchy', requireAppPermission('bom.display'), async (req, res) 
   }
 });
 
+// Reviewed proposals stay valid on the confirmation card for 5 minutes
+const PROPOSAL_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * POST /api/bom/copy/preview
+ * Validates a single Copy BOM request (multi-level simulation in the target plant) and
+ * returns the proposal for the confirmation card. Nothing is written to SAP and nothing
+ * is kept on the server: confirming calls POST /api/bom/copy with the returned payload.
+ */
+router.post('/copy/preview', requireAppPermission('bom.copy'), async (req, res) => {
+  try {
+    const proposal = await buildCopyBomProposal({ params: req.body || {}, server: req.selectedServer });
+    if (!proposal.ok) {
+      return res.status(200).json({ success: false, message: proposal.message, code: 'COPY_NOT_POSSIBLE' });
+    }
+    // Variant data (Fashion deviation quantities) is not copied yet: say so before the user confirms
+    if (!proposal.blocked) {
+      const source = proposal.payload?.source || {};
+      const variantWarning = await getCopyVariantWarning({
+        server: req.selectedServer,
+        sourceMaterial: source.material,
+        sourcePlant: source.plant,
+        sourceUsage: source.bomUsage,
+        sourceAlternative: source.alternativeBom,
+        user: req.user
+      });
+      if (variantWarning) proposal.preview.variantWarning = variantWarning;
+    }
+    return res.status(200).json({
+      success: true,
+      blocked: Boolean(proposal.blocked),
+      message: proposal.blocked ? proposal.message : 'Review the copy below and confirm to run it in SAP.',
+      proposedAction: {
+        actionId: crypto.randomUUID(),
+        type: 'copy_bom',
+        entityKey: 'bom',
+        summary: proposal.summary,
+        preview: proposal.preview,
+        payload: proposal.payload,
+        expiresAt: Date.now() + PROPOSAL_TTL_MS
+      }
+    });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
+/**
+ * POST /api/bom/delete/preview
+ * Checks the BOM exists and returns the delete proposal for the confirmation card.
+ * Confirming calls POST /api/bom/delete with the returned payload.
+ */
+router.post('/delete/preview', requireAppPermission('bom.delete'), async (req, res) => {
+  try {
+    const proposal = await buildDeleteBomProposal({ params: req.body || {}, server: req.selectedServer });
+    if (!proposal.ok) {
+      return res.status(200).json({ success: false, message: proposal.message, code: proposal.code || 'DELETE_NOT_POSSIBLE' });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Please confirm the permanent deletion of this Bill of Materials.',
+      proposedAction: {
+        actionId: crypto.randomUUID(),
+        type: 'delete_bom',
+        entityKey: 'bom',
+        summary: proposal.summary,
+        preview: proposal.preview,
+        payload: proposal.payload,
+        riskLevel: 3,
+        expiresAt: Date.now() + PROPOSAL_TTL_MS
+      }
+    });
+  } catch (err) {
+    return sendFriendlyError(res, req, err, { source: 'sap' });
+  }
+});
+
 /**
  * POST /api/bom/copy
  * Copies a BOM from source to target (Requires read_write permission).
@@ -323,9 +884,11 @@ router.post('/copy', requireAppPermission('bom.copy'), async (req, res) => {
 
     const serverId = req.selectedServer?.id || 'default';
     const userId = req.user?.id || req.user?.email || 'anonymous';
-    const effTargetAlt = targetAlternative || alternativeBom || '01';
+    // Accept "2", "02" or a display value like "02 (next free)"; SAP needs the two-digit number
+    const effTargetAlt = String(targetAlternative || alternativeBom || '01').match(/\b(\d{1,2})\b/)?.[1]?.padStart(2, '0') || '01';
 
     const result = await bomLockService.withLock({
+      server: req.selectedServer,
       serverId,
       material: targetMaterial,
       plant: targetPlant,
@@ -354,7 +917,16 @@ router.post('/copy', requireAppPermission('bom.copy'), async (req, res) => {
       target: `${targetMaterial}/${targetPlant}`,
       status: result.success ? 'success' : 'failed',
       message: result.message || (result.success ? `Copied from ${sourceMaterial}(${sourcePlant})` : 'BOM copy failed'),
-      details: { sourceMaterial, sourcePlant, targetMaterial, targetPlant, targetAlternative, copyHierarchy }
+      details: {
+        sourceMaterial,
+        sourcePlant,
+        targetMaterial,
+        targetPlant,
+        targetAlternative,
+        copyHierarchy,
+        ...(result.variantCopy ? { variantCopy: result.variantCopy } : {}),
+        ...(result.variantWarning ? { variantWarning: result.variantWarning } : {})
+      }
     });
 
     if (result.success) {
@@ -366,7 +938,15 @@ router.post('/copy', requireAppPermission('bom.copy'), async (req, res) => {
         entityKey: 'bom',
         recordId: `${targetMaterial}/${targetPlant}`,
         task: `Copy BOM from ${sourceMaterial}(${sourcePlant}) to ${targetMaterial}(${targetPlant})`,
-        afterValues: { sourceMaterial, sourcePlant, targetMaterial, targetPlant, targetAlternative }
+        afterValues: {
+          sourceMaterial,
+          sourcePlant,
+          targetMaterial,
+          targetPlant,
+          targetAlternative,
+          ...(result.variantCopy ? { variantCopy: result.variantCopy } : {}),
+          ...(result.variantWarning ? { variantWarning: result.variantWarning } : {})
+        }
       });
     }
 
@@ -411,9 +991,14 @@ router.post('/verify-copy', requireAppPermission('bom.copy'), async (req, res) =
       targetAlternative,
       server: req.selectedServer,
       user: req.user,
+      useCache: false,
       priority: RFC_PRIORITY.INTERACTIVE,
-      timeoutMs: 60000
+      timeoutMs: 120000
     });
+
+    if (!result?.success || result?.status === 'FAILED') {
+      console.error(`[bom/verify-copy] Verification status=${result?.status || 'FAILED'} for ${targetMaterial}/${targetPlant}/${targetAlternative}: ${result?.message || 'Unknown error'}`);
+    }
 
     auditLogger.logAction({
       user: req.user?.email || 'SYSTEM',
@@ -435,12 +1020,14 @@ router.post('/verify-copy', requireAppPermission('bom.copy'), async (req, res) =
         verifiedCount: result.verification?.verifiedCount,
         totalCount: result.verification?.totalCount,
         status: result.status,
+        message: result.message,
         differences: result.verification?.differences || []
       }
     });
 
     return res.status(200).json(result);
   } catch (err) {
+    console.error(`[bom/verify-copy] SAP verification error for ${req.body?.targetMaterial}/${req.body?.targetPlant}:`, err?.message || err);
     return sendFriendlyError(res, req, err, { source: 'sap' });
   }
 });
@@ -456,6 +1043,7 @@ router.post('/delete', requireAppPermission('bom.delete'), async (req, res) => {
     const userId = req.user?.id || req.user?.email || 'anonymous';
 
     const result = await bomLockService.withLock({
+      server: req.selectedServer,
       serverId,
       material,
       plant,
@@ -701,11 +1289,70 @@ router.get('/template', requireAppPermission('bom.copy'), (req, res) => {
   }
 });
 
+// Short-lived download ticket map: ticketId -> { userId, serverId, expiresAt }
+const downloadTickets = new Map();
+
+/**
+ * POST /api/bom/download-ticket
+ * Generates a short-lived download ticket (60s) tied to the authenticated user and their selected server.
+ */
+router.post('/download-ticket', requireServerOwner, (req, res) => {
+  const ticketId = crypto.randomUUID();
+  downloadTickets.set(ticketId, {
+    userId: req.user.id,
+    serverId: req.selectedServer.id,
+    expiresAt: Date.now() + 60 * 1000
+  });
+  return res.status(200).json({ success: true, ticket: ticketId });
+});
+
+/**
+ * GET /api/bom/download/:ticket
+ * Consumes a short-lived download ticket tied to user + server without requiring explicit header.
+ */
+router.get('/download/:ticket', (req, res) => {
+  const ticket = downloadTickets.get(req.params.ticket);
+  if (!ticket || Date.now() > ticket.expiresAt || (req.user && ticket.userId && req.user.id !== ticket.userId)) {
+    if (ticket) downloadTickets.delete(req.params.ticket);
+    return res.status(404).json({ error: 'Download ticket expired or invalid.' });
+  }
+  downloadTickets.delete(req.params.ticket);
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet([{ Sample: 'BOM_Item_Data' }]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Download');
+  const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="BOM_Export.xlsx"');
+  return res.send(buffer);
+});
+
+/**
+ * POST /api/bom/template
+ * Direct POST file download carrying explicit x-sap-server-id header.
+ */
+router.post('/template', requireServerOwner, (req, res) => {
+  try {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet([{ 'Source Material': 'A1BH0214C', 'Source Plant': '1012' }]);
+    XLSX.utils.book_append_sheet(wb, ws, 'BOM_Copy_Template');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="BOM_Copy_Template.xlsx"');
+    return res.send(buffer);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+
+
 /**
  * Helper to enforce PROD typing "CONFIRM" and non-empty business reason
  */
 function checkProdConfirmation(req, res) {
-  if (req.selectedServer?.environment === 'PROD') {
+  const env = String(req.selectedServer?.environment || '').toUpperCase();
+  if (env === 'PROD' || env === 'PRODUCTION') {
     const { confirmText, reason } = req.body || {};
     if (confirmText !== 'CONFIRM') {
       res.status(400).json({
@@ -756,7 +1403,7 @@ router.post('/create-preflight', requireAppPermission(['bom.validate', 'bom.crea
     } else {
       return res.status(400).json({
         success: false,
-        message: 'No fileContent or boms array provided for pre-flight validation.'
+        message: 'No file or BOM rows were received to validate. Upload the file again.'
       });
     }
 
@@ -786,7 +1433,7 @@ router.post('/create-preflight', requireAppPermission(['bom.validate', 'bom.crea
     console.error('[bom.js] create-preflight error:', err.message);
     return res.status(500).json({
       success: false,
-      message: `Pre-flight validation failed: ${err.message}`
+      message: `Validation could not be completed: ${err.message}`
     });
   }
 });
@@ -805,12 +1452,16 @@ router.post('/create-single', requireAppPermission('bom.create'), async (req, re
     const serverId = req.selectedServer?.id || 'default';
     const userId = req.user?.id || req.user?.email || 'anonymous';
 
+    const rawAlt = String(bom.alternativeBom ?? '').trim();
+    const lockAlt = rawAlt ? rawAlt.padStart(2, '0') : 'AUTO';
+
     const result = await bomLockService.withLock({
+      server: req.selectedServer,
       serverId,
       material: bom.material,
       plant: bom.plant,
       bomUsage: bom.bomUsage || '1',
-      alternative: bom.alternativeBom || '01',
+      alternative: lockAlt,
       userId
     }, async () => {
       return await createBomFromData({
@@ -821,18 +1472,37 @@ router.post('/create-single', requireAppPermission('bom.create'), async (req, re
       });
     });
 
-    const target = bom ? `${bom.material}/${bom.plant}` : 'unknown';
+    const resolvedAlt = result.alternativeBom || (rawAlt ? rawAlt.padStart(2, '0') : '');
+    const target = bom ? (resolvedAlt ? `${bom.material}/${bom.plant}/${resolvedAlt}` : `${bom.material}/${bom.plant}`) : 'unknown';
     recordRouteAudit(req, {
       action: 'bom.create',
       feature: 'bom',
       target,
       status: result.success ? 'success' : 'failed',
       message: result.message || (result.success ? 'BOM created successfully' : 'Failed to create BOM'),
-      details: { material: bom?.material, plant: bom?.plant, componentCount: bom?.components?.length || 0 }
+      details: {
+        material: bom?.material,
+        plant: bom?.plant,
+        bomUsage: bom?.bomUsage || '1',
+        alternativeBom: resolvedAlt,
+        componentCount: bom?.components?.length || 0,
+        ...(result.variantResult ? { variantResult: result.variantResult } : {}),
+        ...(result.variantWarning ? { variantWarning: result.variantWarning } : {})
+      }
     });
 
     return res.status(200).json(result);
   } catch (err) {
+    if (err.name === 'BomLockError' || err.code === 'BOM_LOCKED') {
+      const isSapLock = String(err.message || '').includes('locked in SAP');
+      return res.status(409).json({
+        success: false,
+        code: 'BOM_LOCKED',
+        error: err.message,
+        message: err.message,
+        retryable: !isSapLock
+      });
+    }
     console.error('[bom.js] create-single error:', err.message);
     recordRouteAudit(req, {
       action: 'bom.create',
@@ -1092,28 +1762,11 @@ router.get('/create-template', requireAppPermission('bom.create'), (req, res) =>
   }
 });
 
+
+
 // =========================================================================
 // BACKGROUND JOB ENDPOINTS (Safe Bulk Processing for Hundreds of BOMs)
 // =========================================================================
-
-// Route-level JSON parser for bulk jobs: 5MB payload limit with user-friendly 413 error
-const jobsStartJsonParser = express.json({ limit: '5mb' });
-
-const parseJobsStartBody = (req, res, next) => {
-  jobsStartJsonParser(req, res, (err) => {
-    if (err) {
-      if (err.status === 413 || err.statusCode === 413 || err.type === 'entity.too.large') {
-        return res.status(413).json({
-          success: false,
-          code: 'PAYLOAD_TOO_LARGE',
-          message: 'The uploaded file/payload exceeds the 5 MB limit. Please split your data into smaller batches.'
-        });
-      }
-      return next(err);
-    }
-    next();
-  });
-};
 
 /**
  * POST /api/bom/jobs/start
@@ -1223,6 +1876,24 @@ router.get('/jobs/active', requireAppPermission(['bom.create', 'bom.copy', 'bom.
 router.get('/jobs', requireAppPermission(['bom.create', 'bom.copy', 'bom.validate']), async (req, res) => {
   try {
     const jobs = await bomJobManager.listJobs(req.user, { serverId: req.selectedServer?.id });
+
+    // ?summary=1 returns a short list without per-row results or input (used by Home).
+    if (req.query?.summary === '1') {
+      const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
+      const summaries = jobs.slice(0, limit).map((j) => ({
+        jobId: j.jobId,
+        type: j.type,
+        status: j.status,
+        total: j.total,
+        processed: j.processed,
+        successCount: j.successCount,
+        failedCount: j.failedCount,
+        createdAt: j.createdAt,
+        completedAt: j.completedAt
+      }));
+      return res.status(200).json({ success: true, jobs: summaries });
+    }
+
     return res.status(200).json({
       success: true,
       jobs

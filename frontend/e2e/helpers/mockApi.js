@@ -3,6 +3,8 @@
  * Intercepts all /api/* network requests to completely isolate tests from real SAP / Supabase services.
  */
 
+import { planChangeBomSteps } from '../../../shared/bomChangePlanner.js';
+
 export const mockAdminUser = {
   id: 'admin-1',
   email: 'admin@rexaedge.com',
@@ -96,6 +98,7 @@ export const mockPermissions = [
 export const mockPlants = [
   { werks: '1010', name1: 'Walldorf Manufacturing Plant' },
   { werks: '1001', name1: 'Berlin Distribution Center' },
+  { werks: '1012', name1: 'Relaxo Footwear Plant 1012' },
   { werks: '1020', name1: 'Newtown Production Site' }
 ];
 
@@ -124,8 +127,15 @@ export const mockMaterials = [
 ];
 
 export const mockAdminUsers = [
-  { id: 'admin-1', email: 'admin@rexaedge.com', role: 'admin', created_at: '2026-01-01T00:00:00Z' },
-  { id: 'user-1', email: 'user@rexaedge.com', role: 'user', created_at: '2026-02-01T00:00:00Z' }
+  { id: 'admin-1', email: 'admin@rexaedge.com', role: 'admin', created_at: '2026-01-01T00:00:00Z', is_disabled: false },
+  { id: 'user-1', email: 'user@rexaedge.com', role: 'user', created_at: '2026-02-01T00:00:00Z', is_disabled: false },
+  { id: 'user-2', email: 'contractor@rexaedge.com', role: 'user', created_at: '2026-02-15T00:00:00Z', is_disabled: true }
+];
+
+export const mockAllowlist = [
+  { id: 'al-1', pattern: '203.0.113.51', type: 'Sandbox', comment: 'Sandbox Gateway', created_at: '2026-03-01T00:00:00Z' },
+  { id: 'al-2', pattern: '192.168.100.0/24', type: 'Development', comment: 'Internal Dev Network', created_at: '2026-03-02T00:00:00Z' },
+  { id: 'al-3', pattern: '10.*', type: 'QA', comment: 'QA VPC Range', created_at: '2026-03-03T00:00:00Z' }
 ];
 
 export const mockAdminLogs = [
@@ -221,43 +231,69 @@ export const mockAdminLogs = [
   }
 ];
 
+const sample16Components = [
+  { id: 1, itemNo: '0010', component: 'C3DH0416E', material: 'C3DH0416E', description: 'Cold Rolled Steel Plate 10mm', quantity: '25.000', unit: 'KG', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 2, itemNo: '0020', component: 'D4EH0517F', material: 'D4EH0517F', description: 'Hex Head Bolt M12 x 50', quantity: '120.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 3, itemNo: '0030', component: 'E5FH0618G', material: 'E5FH0618G', description: 'Spring Washer M12 DIN 127', quantity: '120.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 4, itemNo: '0040', component: 'F6GH0719H', material: 'F6GH0719H', description: 'Sub-Assembly Motor Bracket', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: true, validFrom: '2026-01-01' },
+  { id: 5, itemNo: '0050', component: 'G7HH0820I', material: 'G7HH0820I', description: 'Bracket Arm Aluminum 6061', quantity: '2.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 6, itemNo: '0060', component: 'H8IH0921J', material: 'H8IH0921J', description: 'Dowel Pin 8mm x 40mm', quantity: '4.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 3, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 7, itemNo: '0070', component: 'I9JH1022K', material: 'I9JH1022K', description: 'Gasket Neoprene High-Temp', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 8, itemNo: '0080', component: 'J0KH1123L', material: 'J0KH1123L', description: 'Stator Assembly 240V 50Hz', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: true, validFrom: '2026-01-01' },
+  { id: 9, itemNo: '0090', component: 'K1LH1224M', material: 'K1LH1224M', description: 'Copper Wire Spool 0.8mm', quantity: '150.000', unit: 'M', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 10, itemNo: '0100', component: 'L2MH1325N', material: 'L2MH1325N', description: 'Insulation Paper Nomex 0.25', quantity: '12.000', unit: 'M2', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 11, itemNo: '0110', component: 'M3NH1426O', material: 'M3NH1426O', description: 'Rotor Core Silicon Steel', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 12, itemNo: '0120', component: 'N4OH1527P', material: 'N4OH1527P', description: 'Deep Groove Ball Bearing 6205', quantity: '2.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 13, itemNo: '0130', component: 'O5PH1628Q', material: 'O5PH1628Q', description: 'Terminal Box Enclosure IP66', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 14, itemNo: '0140', component: 'P6QH1729R', material: 'P6QH1729R', description: 'Cable Gland M20 Brass Nickel', quantity: '3.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 15, itemNo: '0150', component: 'Q7RH1830S', material: 'Q7RH1830S', description: 'Grounding Screw Brass M5', quantity: '2.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 2, hasSubBom: false, validFrom: '2026-01-01' },
+  { id: 16, itemNo: '0160', component: 'R8SH1931T', material: 'R8SH1931T', description: 'Nameplate Aluminum Anodized', quantity: '1.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001', level: 1, hasSubBom: false, validFrom: '2026-01-01' }
+];
+
 export const mockBomExplorerData = {
   success: true,
   material: 'A1BH0214C',
   plant: '1010',
   usage: '1',
   alternative: '01',
-  components: [
-    { id: 1, itemNo: '0010', component: 'C3DH0416E', description: 'Cold Rolled Steel Plate 10mm', quantity: '25.000', unit: 'KG', itemCategory: 'L', storageLocation: '0001' },
-    { id: 2, itemNo: '0020', component: 'D4EH0517F', description: 'Hex Head Bolt M12 x 50', quantity: '120.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001' }
-  ],
+  header: {
+    bomNumber: '00001001',
+    stlnr: '00001001',
+    alternative: '01',
+    stlal: '01',
+    baseQty: '1',
+    baseUnit: 'PC',
+    material: 'A1BH0214C',
+    plant: '1010',
+    usage: '1',
+    description: 'Main Drive Motor Housing'
+  },
+  components: sample16Components,
   bom: {
     material: 'A1BH0214C',
     plant: '1010',
     alternative: '01',
     usage: '1',
     description: 'Main Drive Motor Housing',
-    components: [
-      { id: 1, itemNo: '0010', component: 'C3DH0416E', description: 'Cold Rolled Steel Plate 10mm', quantity: '25.000', unit: 'KG', itemCategory: 'L', storageLocation: '0001' },
-      { id: 2, itemNo: '0020', component: 'D4EH0517F', description: 'Hex Head Bolt M12 x 50', quantity: '120.000', unit: 'PC', itemCategory: 'L', storageLocation: '0001' }
-    ]
+    components: sample16Components
   }
 };
 
 /**
  * Setup route interception for a Playwright page.
  */
-export async function setupMocks(page, { authenticated = true, user = mockAdminUser, unmockedRequestsCollector = [] } = {}) {
-  // Setup localStorage before navigation
-  await page.addInitScript(({ isAuth, serverId }) => {
+export async function setupMocks(page, { authenticated = true, user = mockAdminUser, servers = mockServers, unmockedRequestsCollector = [] } = {}) {
+  // Setup initial token before navigation
+  await page.addInitScript(({ isAuth }) => {
     if (isAuth) {
       localStorage.setItem('sb_token', 'mock-valid-bearer-token');
-      localStorage.setItem('selected_server_id', serverId);
     } else {
       localStorage.removeItem('sb_token');
-      localStorage.removeItem('selected_server_id');
     }
-  }, { isAuth: authenticated, serverId: 'srv-1' });
+    try {
+      localStorage.removeItem('selected_server_id');
+    } catch (_) {}
+  }, { isAuth: authenticated });
 
   // Track failed network requests
   page.on('requestfailed', (req) => {
@@ -301,9 +337,12 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       }
     }
 
-    // 4. Logout
+    // 4. Logout & Password Change
     if (url.includes('/api/auth/logout')) {
       return respondJson({ success: true });
+    }
+    if (url.includes('/api/auth/change-password')) {
+      return respondJson({ success: true, message: 'Password changed successfully.' });
     }
 
     // 5. Servers
@@ -311,7 +350,16 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       if (url.includes('/modules')) {
         return respondJson({ modules: ['bom', 'admin'] });
       }
-      return respondJson({ success: true, servers: mockServers, data: mockServers });
+      if (url.includes('/test')) {
+        return respondJson({ success: true, message: 'Connection test successful.', type: 'Sandbox', responseTimeMs: 42 });
+      }
+      if (method === 'POST') {
+        const body = request.postDataJSON() || {};
+        const created = { id: `srv-${Date.now()}`, ...body, type: 'Sandbox', environment: 'Sandbox', is_default: true };
+        return respondJson({ success: true, server: created }, 201);
+      }
+      const serverList = servers !== undefined ? servers : mockServers;
+      return respondJson({ success: true, servers: serverList, data: serverList });
     }
 
     // 6. Server modules
@@ -349,6 +397,24 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       return respondJson({ success: true, data: mockBomUsages, usages: mockBomUsages });
     }
 
+    // 9b. BOM Statuses (T415S / T415T) & Item Categories (T418 / T418T)
+    if (url.includes('/api/bom-statuses')) {
+      const mockBomStatuses = [
+        { code: '01', description: 'Active', stlst: '01', sttxt: 'Active' },
+        { code: '02', description: 'Inactive', stlst: '02', sttxt: 'Inactive' }
+      ];
+      return respondJson({ success: true, fieldKey: 'bomStatus', codeTable: 'T415S', textTable: 'T415T', data: mockBomStatuses, count: mockBomStatuses.length });
+    }
+
+    if (url.includes('/api/bom-item-categories')) {
+      const mockItemCategories = [
+        { code: 'L', description: 'Stock item', postp: 'L', ptext: 'Stock item' },
+        { code: 'N', description: 'Non-stock item', postp: 'N', ptext: 'Non-stock item' },
+        { code: 'T', description: 'Text item', postp: 'T', ptext: 'Text item' }
+      ];
+      return respondJson({ success: true, fieldKey: 'itemCategory', codeTable: 'T418', textTable: 'T418T', data: mockItemCategories, count: mockItemCategories.length });
+    }
+
     // 10. Storage Locations
     if (url.includes('/api/storage-locations')) {
       return respondJson({ success: true, data: mockStorageLocations, storageLocations: mockStorageLocations });
@@ -374,6 +440,61 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
     }
     if (url.includes('/api/materials')) {
       return respondJson({ success: true, data: mockMaterials, materials: mockMaterials });
+    }
+
+    // 11b. BOM Change
+    if (url.includes('/api/bom/change')) {
+      let postData = {};
+      try { postData = request.postDataJSON() || {}; } catch {}
+      const items = postData.items || [];
+      const modifiedCount = items.filter(i => i.changeType === 'CHANGE').length;
+      const addedCount = items.filter(i => i.changeType === 'ADD').length;
+      const deletedCount = items.filter(i => i.changeType === 'DELETE').length;
+      const plan = postData.retryPlan?.remainingSteps
+        ? {
+            steps: [
+              ...(postData.retryPlan.priorSteps || []),
+              ...postData.retryPlan.remainingSteps
+            ]
+          }
+        : planChangeBomSteps({
+            header: postData.header,
+            items,
+            baselineComponents: sample16Components
+          });
+      const stepResults = (plan.steps || []).map((s) => ({
+        stepNumber: s.stepNumber,
+        description: s.description,
+        status: 'saved',
+        code: 'OK',
+        message: `Step ${s.stepNumber} saved`
+      }));
+
+      return respondJson({
+        success: true,
+        verified: true,
+        code: 'OK',
+        material: postData.material || 'A1BH0214C',
+        plant: postData.plant || '1010',
+        bomUsage: postData.bomUsage || '1',
+        alternativeBom: postData.alternativeBom || '01',
+        steps: stepResults,
+        totalSteps: stepResults.length,
+        completedSteps: stepResults.length,
+        summary: {
+          headerChanged: Boolean(postData.header && Object.keys(postData.header).length > 0),
+          itemsModified: modifiedCount,
+          itemsAdded: addedCount,
+          itemsDeleted: deletedCount,
+          totalComponentsAfter: Math.max(1, 16 - deletedCount + addedCount)
+        },
+        components: [
+          { item: '0020', itemNode: '00000002', component: 'RAW-NEW-99', description: 'Newly added part', quantity: 5, unit: 'EA', itemCategory: 'N', storageLocation: '0001', itemText: 'New component' },
+          { item: '0010', itemNode: '00000001', component: '000000000011021735', description: 'Modified part', quantity: 25, unit: 'PC', itemCategory: 'L', storageLocation: '0001', itemText: 'Updated quantity' },
+          { item: '0030', itemNode: '00000003', component: '000000000011021740', description: '', quantity: 12, unit: 'KG', itemCategory: 'L', storageLocation: '', itemText: '' }
+        ],
+        message: `BOM changed and verified successfully (${modifiedCount} modified, ${addedCount} added, ${deletedCount} deleted)`
+      });
     }
 
     // 12. Preflight Single BOM
@@ -428,28 +549,173 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       });
     }
 
-    // 14. Chat proposal / Delete BOM proposal
-    if (url.includes('/api/chat')) {
+    // 13b. Fashion variant data (read only): mock servers are not Fashion systems by default
+    if (url.includes('/api/bom/variant-capability')) {
+      return respondJson({ success: true, isFashion: false, writers: [], canCopyVariants: false, reason: 'Not a Fashion system.' });
+    }
+    if (url.includes('/api/bom/variants/matrix')) {
+      return respondJson({ success: true, isFashion: false, canSave: false, characteristics: [], headerVariants: [], componentVariants: [], cells: {} });
+    }
+    if (url.includes('/api/bom/variants/item-counts')) {
+      return respondJson({ success: true, isFashion: false, hasVariants: false, totalCount: 0, itemCounts: {} });
+    }
+    if (url.includes('/api/bom/variants')) {
+      return respondJson({ success: true, isFashion: false, count: 0, rows: [] });
+    }
+
+    // 14. Single Copy / Delete BOM: proposal (preview) and reviewed execution
+    if (url.includes('/api/bom/delete/preview')) {
       return respondJson({
-        reply: 'Proposal generated successfully.',
+        success: true,
+        message: 'Please confirm the permanent deletion of this Bill of Materials.',
         proposedAction: {
           actionId: 'act-101',
           type: 'delete_bom',
-          preview: { material: 'A1BH0214C', plant: '1010', alternative: '01', usage: '1' },
+          entityKey: 'bom',
+          preview: { material: 'A1BH0214C', plant: '1010', alternativeBom: '01', bomUsage: '1' },
+          payload: { material: 'A1BH0214C', plant: '1010', alternativeBom: '01', bomUsage: '1' },
           riskLevel: 3,
           expiresAt: Date.now() + 300000
         }
       });
     }
+    if (url.includes('/api/bom/delete') && method === 'POST') {
+      return respondJson({ success: true, message: 'BOM deleted successfully in SAP.' });
+    }
+    if (url.includes('/api/bom/copy/preview')) {
+      return respondJson({
+        success: true,
+        message: 'Review the copy below and confirm to run it in SAP.',
+        proposedAction: {
+          actionId: 'act-102',
+          type: 'copy_bom',
+          entityKey: 'bom',
+          preview: { sourceMaterial: 'A1BH0214C', sourcePlant: '1012', targetMaterial: 'A1BH0214C', targetPlant: '1001', targetAltBom: '02' },
+          payload: {
+            source: { material: 'A1BH0214C', plant: '1012', bomUsage: '1', alternativeBom: '01' },
+            target: { material: 'A1BH0214C', plant: '1001', bomUsage: '1', alternativeBom: '02' }
+          },
+          expiresAt: Date.now() + 300000
+        }
+      });
+    }
+    if (url.includes('/api/bom/copy') && method === 'POST') {
+      return respondJson({ success: true, alternativeBom: '02', totalBoms: 1, message: 'BOM copied successfully in SAP.' });
+    }
 
     // 15. Admin Users
+    if (url.includes('/api/admin/users/') && url.includes('/reset-password')) {
+      return respondJson({ success: true, message: 'Password reset successfully.', initialPassword: 'TempInitialPass99!' });
+    }
+    if (url.includes('/api/admin/users/') && url.includes('/status')) {
+      return respondJson({ success: true, message: 'User status updated.' });
+    }
     if (url.includes('/api/admin/users')) {
+      if (method === 'POST') {
+        const body = request.postDataJSON() || {};
+        return respondJson({
+          success: true,
+          user: { id: `user-${Date.now()}`, email: body.email, role: body.role || 'user', must_change_password: true },
+          initialPassword: 'TempInitialPass99!'
+        }, 201);
+      }
       return respondJson({ success: true, data: mockAdminUsers, users: mockAdminUsers });
+    }
+
+    // 15b. Admin Server Allowlist
+    if (url.includes('/api/admin/allowlist')) {
+      if (method === 'POST') {
+        const postData = request.postDataJSON() || {};
+        const newEntry = {
+          id: `al-${Date.now()}`,
+          pattern: postData.pattern || '192.168.1.0/24',
+          type: postData.type || 'Sandbox',
+          comment: postData.comment || 'Test rule',
+          created_at: new Date().toISOString()
+        };
+        return respondJson(newEntry, 201);
+      }
+      if (method === 'DELETE') {
+        return respondJson({ success: true });
+      }
+      return respondJson(mockAllowlist);
     }
 
     // 16. Admin Servers
     if (url.includes('/api/admin/servers')) {
-      return respondJson({ success: true, data: mockServers, servers: mockServers });
+      if (url.includes('/test-connection') || url.endsWith('/test')) {
+        return respondJson({ success: true, message: 'Connection test successful.', environment: 'Sandbox', responseTimeMs: 42 });
+      }
+      if (url.includes('/assignments')) {
+        if (method === 'PUT' || method === 'POST') {
+          const body = request.postDataJSON() || {};
+          const userIds = Array.isArray(body.user_ids) ? body.user_ids : [];
+          return respondJson({
+            success: true,
+            server_id: 'srv-1',
+            assigned_user_ids: userIds,
+            assigned_users: userIds.map((uid) => ({ id: uid, email: uid === 'user-1' ? 'user@rexaedge.com' : `${uid}@rexaedge.com` }))
+          });
+        }
+        if (method === 'DELETE') {
+          return respondJson({ success: true, unassigned_all: !url.match(/\/assignments\/[^/?]+$/) });
+        }
+        return respondJson({ success: true, assigned_user_ids: ['user-1'], assigned_users: [{ id: 'user-1', email: 'user@rexaedge.com' }] });
+      }
+      if (method === 'POST') {
+        const body = request.postDataJSON() || {};
+        const created = {
+          id: `srv-admin-${Date.now()}`,
+          name: body.name || 'ADMIN_SAP',
+          environment: body.type || body.environment || 'SANDBOX',
+          type: body.type || 'Sandbox',
+          host: body.host || body.ashost || '10.10.0.10',
+          ashost: body.host || body.ashost || '10.10.0.10',
+          sysnr: body.sysnr || '00',
+          client: body.client || '100',
+          sap_username: body.sap_username || 'SAP_SVC',
+          owner_type: 'admin',
+          is_active: true,
+          is_disabled: false,
+          assigned_count: 0,
+          assigned_users: []
+        };
+        return respondJson({ success: true, data: created, server: created }, 201);
+      }
+      if (method === 'PUT') {
+        const body = request.postDataJSON() || {};
+        return respondJson({ success: true, server: { id: 'srv-1', ...body, owner_type: 'admin' } });
+      }
+      if (method === 'DELETE') {
+        return respondJson({ success: true, message: 'Server deleted successfully.' });
+      }
+      const adminList = (servers !== undefined ? servers : mockServers).map((s) => ({
+        ...s,
+        owner_type: s.owner_type || 'admin',
+        assigned_count: s.assigned_count ?? (Array.isArray(s.assigned_users) ? s.assigned_users.length : 0),
+        assigned_users: s.assigned_users || []
+      }));
+      return respondJson({
+        success: true,
+        data: adminList,
+        servers: adminList,
+        user_server_counts: [
+          { user_id: 'user-1', email: 'user@rexaedge.com', role: 'user', count: 1 }
+        ]
+      });
+    }
+
+    // 16c. User-Owned Servers (/api/servers)
+    if (url.includes('/api/servers') && !url.includes('/api/admin/servers')) {
+      if (url.includes('/test')) {
+        return respondJson({ success: true, message: 'Connection test successful.', environment: 'Sandbox', responseTimeMs: 42 });
+      }
+      if (method === 'POST') {
+        const body = request.postDataJSON() || {};
+        const created = { id: `srv-${Date.now()}`, ...body, environment: 'Sandbox', is_default: false };
+        return respondJson({ success: true, server: created }, 201);
+      }
+      return respondJson({ success: true, servers });
     }
 
     // 16b. Clear Admin F4 Cache
@@ -510,8 +776,247 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       });
     }
 
+    // 18b. BOM Alternatives (Lightweight lookup via MAST + STKO)
+    if (url.includes('/api/bom/alternatives') && method === 'POST') {
+      let postData = {};
+      try {
+        postData = request.postDataJSON() || {};
+      } catch {}
+      const reqMat = String(postData.material || '').trim().toUpperCase();
+
+      if (reqMat === 'NON-EXISTENT-MAT') {
+        return respondJson({
+          success: false,
+          bomExists: false,
+          errorCode: 'BOM_NOT_FOUND',
+          message: 'No BOM exists for material NON-EXISTENT-MAT in plant 1010.',
+          alternatives: [],
+          availableAlternatives: []
+        }, 404);
+      }
+
+      if (reqMat === 'MANY-ALT-MAT') {
+        const manyAlts = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14'];
+        return respondJson({
+          success: true,
+          bomExists: true,
+          material: 'MANY-ALT-MAT',
+          plant: postData.plant || '1010',
+          bomUsage: postData.bomUsage || '1',
+          stlnr: '00003001',
+          alternatives: manyAlts.map((alt) => ({
+            alternative: alt,
+            STLAL: alt,
+            status: '01',
+            STLST: '01',
+            bomStatus: '01',
+            baseQty: '100',
+            BMENG: '100',
+            unit: 'KG',
+            BMEIN: 'KG',
+            baseUnit: 'KG',
+            validFrom: '01.01.2026',
+            DATUV: '01.01.2026',
+            description: `High Performance Engine Assembly Variant Alt ${alt}`,
+            BKTXT: `High Performance Engine Assembly Variant Alt ${alt}`,
+            headerText: `High Performance Engine Assembly Variant Alt ${alt}`
+          })),
+          availableAlternatives: manyAlts
+        });
+      }
+
+      if (reqMat === 'MULTI-ALT-MAT') {
+        return respondJson({
+          success: true,
+          bomExists: true,
+          material: 'MULTI-ALT-MAT',
+          plant: postData.plant || '1010',
+          bomUsage: postData.bomUsage || '1',
+          stlnr: '00002001',
+          alternatives: [
+            {
+              alternative: '01',
+              STLAL: '01',
+              status: '01',
+              STLST: '01',
+              bomStatus: '01',
+              baseQty: '10',
+              BMENG: '10',
+              unit: 'EA',
+              BMEIN: 'EA',
+              baseUnit: 'EA',
+              validFrom: '01.01.2026',
+              DATUV: '01.01.2026',
+              description: 'Standard Motor Alt 01',
+              BKTXT: 'Standard Motor Alt 01',
+              headerText: 'Standard Motor Alt 01'
+            },
+            {
+              alternative: '02',
+              STLAL: '02',
+              status: '01',
+              STLST: '01',
+              bomStatus: '01',
+              baseQty: '20',
+              BMENG: '20',
+              unit: 'EA',
+              BMEIN: 'EA',
+              baseUnit: 'EA',
+              validFrom: '01.06.2026',
+              DATUV: '01.06.2026',
+              description: 'High Output Motor Alt 02',
+              BKTXT: 'High Output Motor Alt 02',
+              headerText: 'High Output Motor Alt 02'
+            }
+          ],
+          availableAlternatives: ['01', '02']
+        });
+      }
+
+      return respondJson({
+        success: true,
+        bomExists: true,
+        material: reqMat || 'A1BH0214C',
+        plant: postData.plant || '1010',
+        bomUsage: postData.bomUsage || '1',
+        stlnr: '00001001',
+        alternatives: [
+          {
+            alternative: '01',
+            STLAL: '01',
+            status: '01',
+            STLST: '01',
+            bomStatus: '01',
+            baseQty: '100',
+            BMENG: '100',
+            unit: 'PC',
+            BMEIN: 'PC',
+            baseUnit: 'PC',
+            validFrom: '01.01.2026',
+            DATUV: '01.01.2026',
+            description: 'Standard BOM Alt 01',
+            BKTXT: 'Standard BOM Alt 01',
+            headerText: 'Standard BOM Alt 01'
+          }
+        ],
+        availableAlternatives: ['01']
+      });
+    }
+
     // 19. BOM Explorer / read / display
-    if (url.includes('/api/boms/structure') || url.includes('/api/boms/display') || url.includes('/api/bom/read') || url.includes('/api/boms/')) {
+    if (url.includes('/api/bom/read') && method === 'POST') {
+      let postData = {};
+      try {
+        postData = request.postDataJSON() || {};
+      } catch {}
+      const reqMat = String(postData.material || '').trim().toUpperCase();
+      const reqAlt = postData.alternativeBom !== undefined && postData.alternativeBom !== null ? String(postData.alternativeBom).trim() : '';
+
+      if (reqMat === 'NON-EXISTENT-MAT') {
+        return respondJson({
+          success: false,
+          bomExists: false,
+          errorCode: 'BOM_NOT_FOUND',
+          message: 'No BOM exists for material NON-EXISTENT-MAT in plant 1010.'
+        }, 404);
+      }
+
+      if (reqMat === 'MANY-ALT-MAT') {
+        const manyAlts = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14'];
+        const chosen = reqAlt || '01';
+        return respondJson({
+          success: true,
+          bomExists: true,
+          material: 'MANY-ALT-MAT',
+          plant: postData.plant || '1010',
+          bomUsage: postData.bomUsage || '1',
+          alternativeBom: chosen,
+          availableAlternatives: manyAlts,
+          allAlternatives: manyAlts,
+          baseQty: '100',
+          baseUnit: 'KG',
+          bomStatus: '01',
+          validFrom: '01.01.2026',
+          headerText: `High Performance Engine Assembly Variant Alt ${chosen}`,
+          header: {
+            bomNumber: '00003001',
+            alternative: chosen,
+            availableAlternatives: manyAlts,
+            baseQty: '100',
+            baseUnit: 'KG',
+            bomStatus: '01',
+            validFrom: '01.01.2026',
+            description: `High Performance Engine Assembly Variant Alt ${chosen}`
+          },
+          components: sample16Components.slice(0, 3)
+        });
+      }
+
+      if (reqMat === 'MULTI-ALT-MAT') {
+        if (reqAlt === '02' || reqAlt === '2') {
+          return respondJson({
+            success: true,
+            bomExists: true,
+            material: 'MULTI-ALT-MAT',
+            plant: postData.plant || '1010',
+            bomUsage: postData.bomUsage || '1',
+            alternativeBom: '02',
+            availableAlternatives: ['01', '02'],
+            allAlternatives: ['01', '02'],
+            baseQty: '20',
+            baseUnit: 'EA',
+            bomStatus: '01',
+            validFrom: '01.06.2026',
+            headerText: 'High Output Motor Alt 02',
+            header: {
+              bomNumber: '00002001',
+              alternative: '02',
+              availableAlternatives: ['01', '02'],
+              baseQty: '20',
+              baseUnit: 'EA',
+              bomStatus: '01',
+              validFrom: '01.06.2026',
+              description: 'High Output Motor Alt 02'
+            },
+            components: sample16Components.slice(0, 4)
+          });
+        }
+        return respondJson({
+          success: true,
+          bomExists: true,
+          material: 'MULTI-ALT-MAT',
+          plant: postData.plant || '1010',
+          bomUsage: postData.bomUsage || '1',
+          alternativeBom: '01',
+          availableAlternatives: ['01', '02'],
+          allAlternatives: ['01', '02'],
+          baseQty: '10',
+          baseUnit: 'EA',
+          bomStatus: '01',
+          validFrom: '01.01.2026',
+          headerText: 'Standard Motor Alt 01',
+          header: {
+            bomNumber: '00002001',
+            alternative: '01',
+            availableAlternatives: ['01', '02'],
+            baseQty: '10',
+            baseUnit: 'EA',
+            bomStatus: '01',
+            validFrom: '01.01.2026',
+            description: 'Standard Motor Alt 01'
+          },
+          components: sample16Components.slice(0, 3)
+        });
+      }
+
+      return respondJson({
+        ...mockBomExplorerData,
+        availableAlternatives: ['01'],
+        allAlternatives: ['01']
+      });
+    }
+
+    if (url.includes('/api/boms/structure') || url.includes('/api/boms/display') || url.includes('/api/boms/')) {
       return respondJson(mockBomExplorerData);
     }
 
@@ -535,24 +1040,69 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
       return respondJson({ success: false, job: null });
     }
 
+    // Home: short list of recent bulk jobs (summary mode)
+    if (url.includes('/api/bom/jobs?') && url.includes('summary=1')) {
+      return respondJson({
+        success: true,
+        jobs: [
+          { jobId: 'mock-job-running', type: 'copy_bulk', status: 'RUNNING', total: 120, processed: 84, successCount: 82, failedCount: 2, createdAt: new Date().toISOString() },
+          { jobId: 'mock-job-done', type: 'create_bulk', status: 'COMPLETED', total: 35, processed: 35, successCount: 35, failedCount: 0, createdAt: new Date(Date.now() - 3600000).toISOString() }
+        ]
+      });
+    }
+
+    // My activity: the signed-in user's own audit trail
+    if (url.includes('/api/me/activity')) {
+      const now = Date.now();
+      return respondJson({
+        success: true,
+        notConfigured: false,
+        data: [
+          { id: 'act-1', created_at: new Date(now - 60000).toISOString(), action: 'bom.change', feature: 'bom', server_name: 'SAP DEV 01', target: 'FG-100245/1000', status: 'success', message: 'BOM changed successfully' },
+          { id: 'act-2', created_at: new Date(now - 900000).toISOString(), action: 'bom.copy', feature: 'bom', server_name: 'SAP DEV 01', target: 'FG-100198/1000', status: 'success', message: 'BOM copied' },
+          { id: 'act-3', created_at: new Date(now - 1800000).toISOString(), action: 'bom.delete', feature: 'bom', server_name: 'SAP DEV 01', target: 'FG-100077/1000', status: 'failed', message: 'BOM is locked in SAP' }
+        ],
+        count: 3,
+        page: 1,
+        pageSize: 25,
+        totalPages: 1
+      });
+    }
+
     if (url.includes('/api/bom-jobs/') || url.includes('/api/bom/jobs/')) {
       const isPreflight = activeMockJobType === 'create_preflight';
+      const bulkMaterials = [
+        'A1BH0214C', 'B2CH0315D', 'C3DH0416E', 'D4EH0517F', 'E5FH0618G',
+        'F6GH0719H', 'G7HH0820I', 'H8IH0921J', 'I9JH1022K', 'J0KH1123L',
+        'K1LH1224M', 'L2MH1325N', 'M3NH1426O', 'N4OH1527P'
+      ];
+      const jobResults = bulkMaterials.map((mat, idx) => ({
+        sequenceNum: String(idx + 1),
+        material: mat,
+        plant: '1010',
+        bomUsage: '1',
+        alternativeBom: '01',
+        bomNumber: isPreflight ? undefined : `000010${String(idx + 1).padStart(2, '0')}`,
+        status: isPreflight ? 'Ready' : 'SUCCESS',
+        message: isPreflight ? 'Ready for creation' : 'Created successfully',
+        messageType: 'success',
+        type: 'success',
+        componentsCount: (idx % 3) + 1
+      }));
+
       return respondJson({
         success: true,
         job: {
           id: 'mock-job-001',
           type: activeMockJobType,
           status: 'COMPLETED',
-          processed: 2,
-          total: 2,
-          successCount: 2,
+          processed: jobResults.length,
+          total: jobResults.length,
+          successCount: jobResults.length,
           failedCount: 0,
           skippedCount: 0,
           notProcessedCount: 0,
-          results: [
-            { sequenceNum: '1', material: 'A1BH0214C', plant: '1010', bomUsage: '1', alternativeBom: '01', bomNumber: isPreflight ? undefined : '00001001', status: isPreflight ? 'Ready' : 'SUCCESS', message: isPreflight ? 'Ready for creation' : 'Created successfully', messageType: 'success', type: 'success', componentsCount: 1 },
-            { sequenceNum: '2', material: 'B2CH0315D', plant: '1010', bomUsage: '1', alternativeBom: '01', bomNumber: isPreflight ? undefined : '00001002', status: isPreflight ? 'Ready' : 'SUCCESS', message: isPreflight ? 'Ready for creation' : 'Created successfully', messageType: 'success', type: 'success', componentsCount: 1 }
-          ]
+          results: jobResults
         }
       });
     }

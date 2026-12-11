@@ -5,25 +5,24 @@
 
 .fiori-op-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 320px));
-  grid-template-columns: repeat(auto-fill, minmax(280px, 300px));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
   align-items: stretch;
-  justify-content: start;
   width: 100%;
+  box-sizing: border-box;
 }
 
 .fiori-op-card {
-  width: 300px;
-  min-width: 260px;
-  max-width: 320px;
-  height: 210px;
-  min-height: 190px;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 200px;
+  height: 100%;
   padding: 20px;
-  background-color: var(--color-surface, #FFFFFF);
-  border: 1px solid var(--color-border, #D9E2EC);
-  border-radius: var(--radius-xl, 16px);
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 32, 78, 0.05));
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -33,23 +32,22 @@
   cursor: pointer;
   position: relative;
   user-select: none;
-  font-family: var(--font-sans, 'Inter', sans-serif);
-  transition: border-color var(--transition-fast, 150ms ease), box-shadow var(--transition-fast, 150ms ease), transform var(--transition-fast, 150ms ease), background-color var(--transition-fast, 150ms ease);
+  font-family: var(--font-sans);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
 }
 
 .fiori-op-card:hover:not(:disabled):not(.disabled) {
-  border-color: var(--color-blue-400, #6699B8);
-  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 32, 78, 0.08));
-  transform: translateY(-2px);
-  background-color: var(--color-surface, #FFFFFF);
+  border-color: var(--color-blue-400);
+  box-shadow: var(--shadow-md);
+  background-color: var(--color-surface);
 }
 
 .fiori-op-card:active:not(:disabled):not(.disabled) {
-  transform: translateY(0);
+  border-color: var(--color-blue-600);
 }
 
 .fiori-op-card:focus-visible {
-  outline: 2px solid var(--color-blue-600, #02579A);
+  outline: 2px solid var(--color-blue-600);
   outline-offset: 2px;
 }
 
@@ -78,44 +76,44 @@
   min-width: 52px;
   min-height: 52px;
   border-radius: 14px;
-  background-color: var(--color-blue-50, #EEF4F9);
-  border: 1px solid var(--color-blue-200, #B3CDE0);
+  background-color: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--color-blue-600, #02579A);
-  transition: background-color var(--transition-fast, 150ms ease), border-color var(--transition-fast, 150ms ease);
+  color: var(--color-blue-600);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .fiori-op-icon-badge svg {
   width: 24px;
   height: 24px;
-  stroke: var(--color-blue-600, #02579A);
-  color: var(--color-blue-600, #02579A);
+  stroke: var(--color-blue-600);
+  color: var(--color-blue-600);
 }
 
 .fiori-op-card:hover:not(:disabled):not(.disabled) .fiori-op-icon-badge,
 .fiori-op-card:focus-visible .fiori-op-icon-badge,
 .fiori-op-card:active:not(:disabled):not(.disabled) .fiori-op-icon-badge {
-  background-color: var(--color-blue-100, #DCE8F1);
-  border-color: var(--color-blue-400, #6699B8);
-  color: var(--color-blue-600, #02579A);
+  background-color: var(--color-blue-100);
+  border-color: var(--color-blue-400);
+  color: var(--color-blue-600);
 }
 
 .fiori-op-card:hover:not(:disabled):not(.disabled) .fiori-op-icon-badge svg,
 .fiori-op-card:focus-visible .fiori-op-icon-badge svg,
 .fiori-op-card:active:not(:disabled):not(.disabled) .fiori-op-icon-badge svg {
-  stroke: var(--color-blue-600, #02579A);
-  color: var(--color-blue-600, #02579A);
+  stroke: var(--color-blue-600);
+  color: var(--color-blue-600);
 }
 
 /* "Destructive" Badge (Delete BOM): Small amber/danger pill in top-right corner */
 .fiori-destructive-badge {
-  background-color: var(--color-danger-bg, #FEF3F2);
-  color: var(--color-danger, #B42318);
-  border: 1px solid var(--color-danger-border, #FECDCA);
-  border-radius: var(--radius-full, 9999px);
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-full);
   padding: 2px 8px;
   font-size: 11px;
   font-weight: 600;
@@ -128,7 +126,7 @@
 .fiori-op-title {
   font-size: 18px;
   font-weight: 600;
-  color: var(--color-navy-900, #00204E);
+  color: var(--color-navy-900);
   margin: 0 0 6px 0;
   line-height: 1.3;
   text-align: left;
@@ -137,7 +135,7 @@
 /* Description: 14px slate-600, clamped to 2 lines */
 .fiori-op-desc {
   font-size: 14px;
-  color: var(--color-text-secondary, #4A5F77);
+  color: var(--color-text-secondary);
   line-height: 1.4;
   margin: 0;
   text-align: left;
@@ -156,13 +154,13 @@
   gap: 4px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-blue-600, #02579A);
+  color: var(--color-blue-600);
   line-height: 1;
-  transition: gap var(--transition-fast, 150ms ease), color var(--transition-fast, 150ms ease);
+  transition: gap var(--transition-fast), color var(--transition-fast);
 }
 
 .fiori-op-card:hover:not(:disabled):not(.disabled) .fiori-op-open-link {
-  color: var(--color-navy-800, #05396B);
+  color: var(--color-navy-800);
   gap: 6px;
 }
 
@@ -172,18 +170,23 @@
   stroke: currentColor;
 }
 
-/* Responsive: <600px full width single column, auto height */
-@media (max-width: 600px) {
+/* Responsive: 2 columns on tablet, 1 column on phone */
+@media (max-width: 1024px) {
+  .fiori-op-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (max-width: 640px) {
   .fiori-op-grid {
     grid-template-columns: 1fr;
+    gap: 16px;
   }
 
   .fiori-op-card {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
+    min-height: 180px;
     height: auto;
-    min-height: auto;
   }
 }
 
