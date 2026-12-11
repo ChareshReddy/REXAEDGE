@@ -13,7 +13,6 @@ import {
   Trash2,
   Users,
   Server,
-  Settings,
   FileSpreadsheet,
   Package,
   Route,
@@ -205,7 +204,6 @@ export function Sidebar({
   const isAdminActive = activeView === 'admin' || currentPath.startsWith('/admin');
   const isAdminUsersActive = isAdminActive && (currentPath === '/admin/users' || currentPath === '/admin');
   const isAdminServersActive = isAdminActive && currentPath === '/admin/servers';
-  const isAdminSettingsActive = isAdminActive && (currentPath === '/admin/settings' || currentPath === '/admin/allowlist');
   const isAdminLogsActive = isAdminActive && (currentPath.startsWith('/admin/logs') || currentPath === '/admin/activity-logs');
 
   // Auto-expand group when a contained route is active
@@ -291,13 +289,6 @@ export function Sidebar({
       icon: Server,
       path: '/admin/servers',
       active: isAdminServersActive
-    },
-    {
-      id: 'admin_settings',
-      label: 'Settings',
-      icon: Settings,
-      path: '/admin/settings',
-      active: isAdminSettingsActive
     },
     {
       id: 'admin_logs',

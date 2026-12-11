@@ -56,20 +56,9 @@ test.describe('Stage 2: Enterprise Administration UI', () => {
     await expect(page.locator('text=Password Reset Successfully')).not.toBeVisible();
   });
 
-  test('Capture Admin Settings Tab (connection limits, no allowlist)', async ({ page }, testInfo) => {
-    const vpName = testInfo.project.name || 'desktop';
-
-    const settingsTab = page.locator('button.sap-admin-nav-tab:has-text("Settings")').first();
-    await settingsTab.click();
-
-    await expect(page.locator('text=Platform Connection Limits').first()).toBeVisible();
-    await expect(page.locator('button:has-text("Add Allowlist Pattern")')).toHaveCount(0);
-    await expect(page.locator('input[placeholder="Filter allowlist patterns..."]')).toHaveCount(0);
-
-    await page.screenshot({
-      path: path.join(ARTIFACT_DIR, `admin-settings-${vpName}.png`),
-      fullPage: false
-    });
+  test('Admin tabs have no Settings tab', async ({ page }) => {
+    await expect(page.locator('button.sap-admin-nav-tab:has-text("Users")').first()).toBeVisible();
+    await expect(page.locator('button.sap-admin-nav-tab:has-text("Settings")')).toHaveCount(0);
   });
 
   test('Capture All Servers Read-Only Overview & Kill Switches', async ({ page }, testInfo) => {

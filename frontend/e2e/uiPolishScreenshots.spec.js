@@ -51,19 +51,13 @@ test.describe('UI Fixes & Polish Verification', () => {
     await page.screenshot({ path: shotPath, fullPage: true });
   });
 
-  test('2. Admin > Settings page (/admin/settings) has no allowlist', async ({ page }, testInfo) => {
-    const vp = `${testInfo.project.use.viewport.width}x${testInfo.project.use.viewport.height}`;
-    await page.goto('/admin/settings', { waitUntil: 'networkidle' });
-
-    await expect(page.locator('text=Platform Connection Limits').first()).toBeVisible();
-    await expect(page.locator('input[placeholder="Filter allowlist patterns..."]')).toHaveCount(0);
-
-    // Old bookmarks to /admin/allowlist land on the Settings page
-    await page.goto('/admin/allowlist', { waitUntil: 'networkidle' });
-    await expect(page).toHaveURL(/\/admin\/settings$/);
-
-    const shotPath = path.join(ARTIFACT_DIR, `fix2-admin-settings-${vp}.png`);
-    await page.screenshot({ path: shotPath, fullPage: true });
+  test('2. Admin has no Settings page; old Settings and Allowlist links open Users', async ({ page }) => {
+    for (const oldPath of ['/admin/settings', '/admin/allowlist']) {
+      await page.goto(oldPath, { waitUntil: 'networkidle' });
+      await expect(page).toHaveURL(/\/admin\/users$/);
+    }
+    await expect(page.locator('button.sap-admin-nav-tab:has-text("Settings")')).toHaveCount(0);
+    await expect(page.locator('text=Platform Connection Limits')).toHaveCount(0);
   });
 
   test('3. Standard Popup Header (Add SAP Server, with Server Type field)', async ({ page }, testInfo) => {

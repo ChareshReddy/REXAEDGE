@@ -203,12 +203,10 @@ function AppContent({
     if (tab === 'admin_users') return '/admin/users';
     if (tab === 'admin_servers') return '/admin/servers';
     if (tab === 'admin_permissions') return '/admin/permissions';
-    if (tab === 'admin_allowlist') return '/admin/settings';
     if (tab === 'admin_logs') return '/admin/logs/audit';
     if (tab === 'admin') {
       if (subView === 'servers') return '/admin/servers';
       if (subView === 'permissions') return '/admin/permissions';
-      if (subView === 'allowlist') return '/admin/settings';
       if (subView === 'logs' || subView === 'audit' || subView === 'activity-logs') return '/admin/logs/audit';
       return '/admin/users';
     }
@@ -240,9 +238,6 @@ function AppContent({
     } else if (tab === 'admin_permissions') {
       tab = 'admin';
       subView = 'permissions';
-    } else if (tab === 'admin_allowlist') {
-      tab = 'admin';
-      subView = 'allowlist';
     } else if (tab === 'admin_logs') {
       tab = 'admin';
       subView = 'logs';

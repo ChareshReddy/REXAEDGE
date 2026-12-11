@@ -27,7 +27,6 @@ import {
   UserCheck,
   UserPlus,
   Shield,
-  Settings,
   PowerOff
 } from 'lucide-react';
 import {
@@ -804,7 +803,6 @@ export default function AdminView({
     users: 'Users',
     servers: 'Servers',
     permissions: 'Permissions',
-    allowlist: 'Settings',
     'activity-logs': 'Logs'
   };
   const currentAdminTitle = adminTabTitles[activeTab] || 'System & User Management';
@@ -853,15 +851,6 @@ export default function AdminView({
             <Server size={14} />
             <span>All servers</span>
             <span className="sap-admin-tab-badge">{servers.length}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleAdminTabChange('allowlist', ROUTE_IDS.ADMIN_ALLOWLIST)}
-            className={`sap-admin-nav-tab ${activeTab === 'allowlist' ? 'active' : ''}`}
-          >
-            <Settings size={14} />
-            <span>Settings</span>
           </button>
 
           <button
@@ -1332,50 +1321,7 @@ export default function AdminView({
     )}
 
         {/* =========================================================================
-            TAB 3: SETTINGS (CONNECTION LIMITS)
-           ========================================================================= */}
-        {activeTab === 'allowlist' && (
-          <div style={{ width: '100%' }}>
-            {/* Connection Limits and Security Policy Card */}
-            <div style={{
-              background: 'var(--color-surface)',
-              border: '1px solid var(--sap-border-subtle)',
-              borderRadius: 'var(--radius-md)',
-              padding: '16px 20px',
-              marginBottom: 20
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                <Settings size={16} color="var(--sap-primary)" />
-                <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: 'var(--sap-text-dark)' }}>Platform Connection Limits &amp; Policies</h3>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
-                <div style={{ padding: '10px 14px', background: 'var(--sap-surface-subtle)', borderRadius: 6, border: '1px solid var(--sap-border-subtle)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--sap-text-muted)', fontWeight: 500 }}>Per-User Server Limit</div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--sap-text-dark)', marginTop: 2 }}>5 Servers</div>
-                  <div style={{ fontSize: 10.5, color: 'var(--sap-text-subtle)', marginTop: 2 }}>Configurable default limit per non-admin account</div>
-                </div>
-                <div style={{ padding: '10px 14px', background: 'var(--sap-surface-subtle)', borderRadius: 6, border: '1px solid var(--sap-border-subtle)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--sap-text-muted)', fontWeight: 500 }}>Global SAP Connection Cap</div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--sap-text-dark)', marginTop: 2 }}>50 Connections</div>
-                  <div style={{ fontSize: 10.5, color: 'var(--sap-text-subtle)', marginTop: 2 }}>Maximum active SAP RFC pool connections platform-wide</div>
-                </div>
-                <div style={{ padding: '10px 14px', background: 'var(--sap-surface-subtle)', borderRadius: 6, border: '1px solid var(--sap-border-subtle)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--sap-text-muted)', fontWeight: 500 }}>RFC Call Timeout</div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--sap-text-dark)', marginTop: 2 }}>45 Seconds</div>
-                  <div style={{ fontSize: 10.5, color: 'var(--sap-text-subtle)', marginTop: 2 }}>Max execution duration per synchronous RFC invocation</div>
-                </div>
-                <div style={{ padding: '10px 14px', background: 'var(--sap-surface-subtle)', borderRadius: 6, border: '1px solid var(--sap-border-subtle)' }}>
-                  <div style={{ fontSize: 11, color: 'var(--sap-text-muted)', fontWeight: 500 }}>Idle Pool Timeout</div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--sap-text-dark)', marginTop: 2 }}>10 Minutes</div>
-                  <div style={{ fontSize: 10.5, color: 'var(--sap-text-subtle)', marginTop: 2 }}>Automatic teardown of inactive RFC connections</div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* =========================================================================
-            TAB 4: ACTIVITY LOGS (AUDIT & ERRORS)
+            TAB 3: ACTIVITY LOGS (AUDIT & ERRORS)
            ========================================================================= */}
         {activeTab === 'activity-logs' && (
           <AdminActivityLogsView availableServers={servers} refreshTrigger={logsRefreshTrigger} />
