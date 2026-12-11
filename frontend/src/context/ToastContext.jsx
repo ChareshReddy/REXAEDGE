@@ -6,6 +6,7 @@ import Notification, {
   NotificationPlacementProvider,
   useNotificationPlacement
 } from '../components/Notification';
+import { readableMessage, readableMessages } from '../utils/readableMessage.js';
 
 export { Notification, NotificationPlacementContext, NotificationPlacementProvider, useNotificationPlacement };
 
@@ -75,7 +76,7 @@ function ToastRootProvider({ children, suppressBanner = false }) {
         ? str.replace(/^[\u274C\u274E\u26A0\uFE0F\u2705\u2714\u2716\u2747\uD83C-\uDBFF\uDC00-\uDFFF\s]+/u, '').trim()
         : str;
     if (title) title = cleanEmoji(title);
-    if (message) message = cleanEmoji(message);
+    if (message) message = readableMessage(cleanEmoji(message));
 
     // Prevent duplicate title in message body (e.g. Title: "Execution failed", Body: "Execution failed: ...")
     if (title && message) {
@@ -91,8 +92,8 @@ function ToastRootProvider({ children, suppressBanner = false }) {
       }
     }
 
-    const messages = Array.isArray(toastObj.messages) ? toastObj.messages : [];
-    const notes = Array.isArray(toastObj.notes) ? toastObj.notes : [];
+    const messages = Array.isArray(toastObj.messages) ? readableMessages(toastObj.messages) : [];
+    const notes = Array.isArray(toastObj.notes) ? readableMessages(toastObj.notes) : [];
     const errorRef = toastObj.errorRef || toastObj.error_ref || '';
     const hint = toastObj.hint || '';
     const code = toastObj.code || '';
@@ -521,7 +522,7 @@ function ToastItem({ toast: item, onRemove }) {
                   style={{
                     fontSize: 13,
                     lineHeight: 1.45,
-                    color: 'var(--color-text-secondary, #4A5F77)',
+                    color: 'var(--color-text-secondary)',
                     fontFamily: 'var(--font-sans)'
                   }}
                 >
@@ -535,7 +536,7 @@ function ToastItem({ toast: item, onRemove }) {
                 style={{
                   fontSize: 12,
                   marginTop: 2,
-                  color: 'var(--color-text-muted, #7A8CA3)',
+                  color: 'var(--color-text-muted)',
                   fontStyle: 'italic'
                 }}
               >
@@ -570,7 +571,7 @@ function ToastItem({ toast: item, onRemove }) {
               aria-label="Copy error reference"
               className="sap-toast-copy-btn"
             >
-              {copiedRef ? <Check size={11} color="#15803d" /> : <Copy size={11} />}
+              {copiedRef ? <Check size={11} color="var(--color-success)" /> : <Copy size={11} />}
             </button>
           </div>
         )}

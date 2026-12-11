@@ -1,10 +1,42 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { openRfcClient, rfcCreateBom, formatRfcTableOptions, getActiveMockBoms } from './sapRfcClient.js';
+import { openRfcClient, rfcCreateBom, rfcGetBomDisplayData, formatRfcTableOptions, getActiveMockBoms, assertResolvedServer, resolveTargetAlternativeForCopy, clearBomAlternativesCache } from './sapRfcClient.js';
+import { bomLockService } from './bomLockService.js';
 import { getSapConnectionPool, RFC_PRIORITY } from './sapConnectionPool.js';
 import { auditLogger } from './auditLog.js';
 import { BOM_FIELD_MAPPING } from '../config/bomFieldMapping.js';
+import { validateVariantEditsPayload, saveCreatedBomVariants } from './bomVariantService.js';
+import { sortBomComponents, assignSequentialBomItemNumbers } from '../../shared/bomItemUtils.js';
+
+let mockBomCreateRaceHook = null;
+
+/**
+ * Test hook (mock mode only): invoked immediately before rfcCreateBom during auto-alternative creation
+ * to simulate a concurrent external SAP creation race.
+ */
+export function setMockBomCreateRaceHook(hook) {
+  mockBomCreateRaceHook = typeof hook === 'function' ? hook : null;
+}
+
+export function isAlternativeAlreadyExistsError(result) {
+  if (!result || result.success) return false;
+  if (result.code === 'BOM_ALREADY_EXISTS') return true;
+  const msg = String(result.message || '');
+  if (/(?:already\s+exists|already\s+created|alternative.*exists|duplicate\s+bom)/i.test(msg)) {
+    return true;
+  }
+  const returnMsgs = Array.isArray(result.returnMessages) ? result.returnMessages : [];
+  return returnMsgs.some((r) => {
+    const type = String(r?.TYPE || '').trim().toUpperCase();
+    if (type !== 'E' && type !== 'A') return false;
+    const msgId = String(r?.ID || '').trim();
+    const msgNo = String(r?.NUMBER || '').trim();
+    const rMsg = String(r?.MESSAGE || '');
+    return (msgId === '29' && ['004', '012', '051', '880', '881'].includes(msgNo)) ||
+      /(?:already\s+exists|already\s+created|alternative.*exists|duplicate\s+bom)/i.test(rMsg);
+  });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -293,14 +325,21 @@ export function applyGroupValidationRules(boms = []) {
  * 7. Read-only SAP simulation (BAPI TESTRUN) for exact SAP validation
  */
 export async function rfcPreflightCreateBoms(params = {}) {
+  assertResolvedServer(params, 'rfcPreflightCreateBoms', params.client);
   const {
-    boms = [],
+    boms: rawBoms = [],
     server,
     client: existingClient,
     priority,
     source,
     userId = 'system'
   } = params;
+
+  // SAP stores plants in capitals (RFST). A plant typed as "rfst" found nothing in MARC/MAST/T001L,
+  // so normalise it once here for every check below.
+  const boms = Array.isArray(rawBoms)
+    ? rawBoms.map((b) => (b && b.plant ? { ...b, plant: String(b.plant).trim().toUpperCase() } : b))
+    : rawBoms;
 
   if (!Array.isArray(boms) || boms.length === 0) {
     return {
@@ -454,6 +493,7 @@ export async function rfcPreflightCreateBoms(params = {}) {
 
     // 4. Batched lookups from MARC (plant extension)
     const marcMap = new Set(); // "WERKS|MATNR"
+    const marcLookupFailed = new Set(); // pairs SAP could not be asked about (RFC error): never block on these
     for (const pair of plantMaterialPairs) {
       const [plant, mat] = pair.split('|');
       try {
@@ -467,8 +507,18 @@ export async function rfcPreflightCreateBoms(params = {}) {
         if (marcRes.DATA && marcRes.DATA.length > 0) {
           marcMap.add(pair);
         }
-      } catch {}
+      } catch (marcErr) {
+        marcLookupFailed.add(pair);
+        console.warn('[bomCreateEngine] MARC read error:', marcErr.message);
+      }
     }
+
+    // Plant check result for one material: 'ok' | 'missing' (SAP confirmed) | 'unknown' (lookup failed)
+    const plantStatus = (plantCode, matSap) => {
+      const key = `${plantCode}|${matSap}`;
+      if (marcMap.has(key)) return 'ok';
+      return marcLookupFailed.has(key) ? 'unknown' : 'missing';
+    };
 
     // 5. Batched lookups from T001L (Storage Locations per plant)
     const t001lMap = new Set(); // "WERKS|LGORT"
@@ -507,6 +557,7 @@ export async function rfcPreflightCreateBoms(params = {}) {
 
     // 7. Lookups from MAST (Target BOM existence check)
     const existingBoms = new Set(); // "MATNR|WERKS|STLAN|STLAL"
+    const existingAltsByTriple = new Map(); // "MATNR|WERKS|STLAN" -> number[]
     const mastTriples = new Set();
     for (const bom of boms) {
       if (bom.material && bom.plant) {
@@ -529,6 +580,7 @@ export async function rfcPreflightCreateBoms(params = {}) {
         if (mastRes.DATA && mastRes.DATA.length > 0) {
           const fieldNames = (mastRes.FIELDS || []).map((f) => f.FIELDNAME.trim());
           const stlalIdx = fieldNames.indexOf('STLAL') >= 0 ? fieldNames.indexOf('STLAL') : 3;
+          const nums = [];
           for (const row of mastRes.DATA) {
             const p = row.WA.split('|');
             const stlalRaw = p[stlalIdx]?.trim() || '';
@@ -537,7 +589,9 @@ export async function rfcPreflightCreateBoms(params = {}) {
             existingBoms.add(`${matSap}|${plant}|${usage}|${stlalPad}`);
             existingBoms.add(`${matSap}|${plant}|${usage}|${String(stlalInt)}`);
             existingBoms.add(`${matSap}|${plant}|${usage}|${stlalRaw}`);
+            if (!isNaN(stlalInt) && stlalInt > 0) nums.push(stlalInt);
           }
+          existingAltsByTriple.set(triple, nums);
         }
       } catch (mastErr) {
         console.warn('[bomCreateEngine] MAST read error:', mastErr.message);
@@ -554,22 +608,35 @@ export async function rfcPreflightCreateBoms(params = {}) {
       const matSap = toSapMatnr(bom.material);
       const plant = bom.plant || '';
       const usage = String(bom.bomUsage || '1');
-      const altPad = String(bom.alternativeBom || '1').padStart(2, '0');
-      const altInt = String(parseInt(bom.alternativeBom || '1', 10));
+      const rawAlt = String(bom.alternativeBom ?? '').trim();
+      const isAutoAlt = !rawAlt;
+      const altPad = rawAlt ? rawAlt.padStart(2, '0') : '';
+      const altInt = rawAlt ? String(parseInt(rawAlt, 10)) : '';
       const bomStatus = String(bom.bomStatus || '01').padStart(2, '0');
 
-      // A. Check target existence (Strict no-overwrite)
+      // A. Check target existence (Strict no-overwrite) only when alternative is explicitly typed
       if (
-        existingBoms.has(`${matSap}|${plant}|${usage}|${altPad}`) ||
-        existingBoms.has(`${matSap}|${plant}|${usage}|${altInt}`)
+        !isAutoAlt && (
+          existingBoms.has(`${matSap}|${plant}|${usage}|${altPad}`) ||
+          existingBoms.has(`${matSap}|${plant}|${usage}|${altInt}`) ||
+          existingBoms.has(`${matSap}|${plant}|${usage}|${rawAlt}`)
+        )
       ) {
         return {
           ...bom,
           status: 'Already exists - skipped',
-          reason: `BOM Alternative ${bom.alternativeBom || '1'} already exists in plant ${plant} (STLAN=${usage}) — skipped (strict no-overwrite)`,
+          reason: `BOM Alternative ${rawAlt} already exists in plant ${plant} (STLAN=${usage}) — skipped (strict no-overwrite)`,
           errors,
           warnings
         };
+      }
+
+      if (isAutoAlt) {
+        const existingNums = existingAltsByTriple.get(`${matSap}|${plant}|${usage}`) || [];
+        const maxAlt = existingNums.length > 0 ? Math.max(...existingNums) : 0;
+        if (maxAlt >= 99) {
+          errors.push('No free alternative BOM left (highest existing alternative is 99).');
+        }
       }
 
       // B. Header Material Existence & Plant Extension
@@ -582,9 +649,15 @@ export async function rfcPreflightCreateBoms(params = {}) {
         bom.baseUnit = headerMara.meins;
       }
 
-      // Header MARC plant extension reported as info note (non-blocking)
-      if (!marcMap.has(`${plant}|${matSap}`)) {
-        warnings.push({ text: `Header material "${mat}" is not extended to plant ${plant} (MARC)`, type: 'info', severity: 'info' });
+      // Header must be maintained in the plant: SAP rejects the BOM at create time otherwise.
+      // (Wording avoids "extended to plant"/"MARC", which the screens treat as an info note.)
+      if (headerMara) {
+        const headerPlant = plantStatus(plant, matSap);
+        if (headerPlant === 'missing') {
+          errors.push(`Header material "${mat}" is not maintained in plant ${plant}. Extend it to plant ${plant} in SAP (MM01) before creating the BOM.`);
+        } else if (headerPlant === 'unknown') {
+          warnings.push({ text: `Could not check whether header material "${mat}" is maintained in plant ${plant}.`, type: 'warning', severity: 'warning' });
+        }
       }
 
       // C. BOM Status Check in T415S
@@ -592,8 +665,13 @@ export async function rfcPreflightCreateBoms(params = {}) {
         errors.push(`BOM Status "${bomStatus}" is not valid in SAP status table (T415S)`);
       }
 
-      // D. Components Validation
-      const validatedComponents = (bom.components || []).map((comp) => {
+      // D. Components Validation & Item numbering (max 9999)
+      const itemAssign = assignSequentialBomItemNumbers({ newItems: bom.components || [] });
+      if (!itemAssign.ok) {
+        errors.push(itemAssign.error);
+      }
+
+      const validatedComponents = (bom.components || []).map((comp, cIdx) => {
         const compMat = (comp.component || '').toUpperCase();
         const compSap = toSapMatnr(comp.component);
         const compMara = maraMap.get(compSap);
@@ -618,9 +696,15 @@ export async function rfcPreflightCreateBoms(params = {}) {
           }
         }
 
-        // Component MARC plant extension reported as info note (non-blocking)
-        if (!marcMap.has(`${plant}|${compSap}`)) {
-          warnings.push({ text: `Component "${compMat}" is not extended to plant ${plant} (MARC)`, type: 'info', severity: 'info' });
+        // Component must be maintained in the plant: SAP rejects the BOM at create time otherwise,
+        // so stop here at validation (same rule Copy BOM already applies).
+        if (compMara) {
+          const compPlant = plantStatus(plant, compSap);
+          if (compPlant === 'missing') {
+            errors.push(`Component "${compMat}" is not maintained in plant ${plant}. Extend it to plant ${plant} in SAP (MM01) or remove it from the BOM.`);
+          } else if (compPlant === 'unknown') {
+            warnings.push({ text: `Could not check whether component "${compMat}" is maintained in plant ${plant}.`, type: 'warning', severity: 'warning' });
+          }
         }
 
         // Storage location validity check
@@ -637,7 +721,10 @@ export async function rfcPreflightCreateBoms(params = {}) {
           errors.push(`Row ${comp.rowNum}: REFERENCE NUMBER "${comp.referenceNumber}" exceeds maximum length of ${maxRefLen} characters (length ${comp.referenceNumber.length}); cannot truncate`);
         }
 
-        return comp;
+        return {
+          ...comp,
+          ...(itemAssign.items[cIdx] ? { itemNo: itemAssign.items[cIdx] } : {})
+        };
       });
 
       if (errors.length > 0) {
@@ -693,28 +780,45 @@ function mockPreflightCreateBoms(boms) {
     const matSap = toSapMatnr(bom.material);
     const plant = bom.plant || '';
     const usage = String(bom.bomUsage || '1');
-    const altPad = String(bom.alternativeBom || '1').padStart(2, '0');
-    const altInt = parseInt(bom.alternativeBom || '1', 10);
+    const rawAlt = String(bom.alternativeBom ?? '').trim();
+    const isAutoAlt = !rawAlt;
+    const altPad = rawAlt ? rawAlt.padStart(2, '0') : '';
+    const altInt = rawAlt ? parseInt(rawAlt, 10) : NaN;
 
-    // Simulate mock existence
-    const isExisting = (mockBoms || []).some((b) =>
+    const matchingMockBoms = (mockBoms || []).filter((b) =>
       (String(b.material).toUpperCase() === mat || toSapMatnr(b.material) === matSap) &&
       String(b.plant) === plant &&
-      String(b.bomUsage || '1') === usage &&
-      (parseInt(String(b.alternativeBom || '1'), 10) === altInt ||
-       String(b.alternativeBom || '1').padStart(2, '0') === altPad)
-    ) || mat.includes('EXISTING');
+      String(b.bomUsage || '1') === usage
+    );
+
+    // Simulate mock existence only when alternative is explicitly supplied
+    const isExisting = !isAutoAlt && (
+      matchingMockBoms.some((b) =>
+        (parseInt(String(b.alternativeBom || '1'), 10) === altInt ||
+         String(b.alternativeBom || '1').padStart(2, '0') === altPad)
+      ) || mat.includes('EXISTING')
+    );
 
     if (isExisting) {
       return {
         ...bom,
         status: 'Already exists - skipped',
-        reason: `BOM Alternative ${bom.alternativeBom || '1'} already exists in plant ${plant} (STLAN=${usage}) — skipped (strict no-overwrite)`,
+        reason: `BOM Alternative ${rawAlt} already exists in plant ${plant} (STLAN=${usage}) — skipped (strict no-overwrite)`,
         reasonType: 'skipped',
         messageType: 'skipped',
         errors,
         warnings
       };
+    }
+
+    if (isAutoAlt) {
+      const existingNums = matchingMockBoms
+        .map((b) => parseInt(String(b.alternativeBom || '1'), 10))
+        .filter((n) => !isNaN(n) && n > 0);
+      const maxAlt = existingNums.length > 0 ? Math.max(...existingNums) : 0;
+      if (maxAlt >= 99) {
+        errors.push('No free alternative BOM left (highest existing alternative is 99).');
+      }
     }
 
     if (mat.includes('NONEXISTENT') || mat.includes('NOTFOUND')) {
@@ -723,6 +827,10 @@ function mockPreflightCreateBoms(boms) {
 
     if (plant.includes('INVALID') || plant.includes('NONEXISTENT') || plant.includes('NOTFOUND')) {
       errors.push(`Plant "${plant}" does not exist in SAP (T001W)`);
+    }
+
+    if (mat.includes('NOTINPLANT')) {
+      errors.push(`Header material "${mat}" is not maintained in plant ${plant}. Extend it to plant ${plant} in SAP (MM01) before creating the BOM.`);
     }
 
     const headerMara = (mp.mara || []).find(
@@ -739,8 +847,17 @@ function mockPreflightCreateBoms(boms) {
       bom.baseUnit = 'EA';
     }
 
+    // Component item number ceiling check (max 9999)
+    const itemAssign = assignSequentialBomItemNumbers({ newItems: bom.components || [] });
+    if (!itemAssign.ok) {
+      errors.push(itemAssign.error);
+    }
+
     // Component checks
-    const comps = (bom.components || []).map((c) => {
+    const comps = (bom.components || []).map((c, cIdx) => {
+      if (itemAssign.items[cIdx]) {
+        c.itemNo = itemAssign.items[cIdx];
+      }
       const cMat = (c.component || '').toUpperCase();
       const cSap = toSapMatnr(c.component);
 
@@ -751,6 +868,11 @@ function mockPreflightCreateBoms(boms) {
 
       if (cMat.includes('NOUNIT')) {
         errors.push(`Unit of measure for component "${cMat}" not found in master data (MARA-MEINS)`);
+        return c;
+      }
+
+      if (cMat.includes('NOTINPLANT')) {
+        errors.push(`Component "${cMat}" is not maintained in plant ${plant}. Extend it to plant ${plant} in SAP (MM01) or remove it from the BOM.`);
         return c;
       }
 
@@ -821,6 +943,7 @@ function mockPreflightCreateBoms(boms) {
  * Components: component, quantity, unit, itemCategory, storageLocation, costingRelevancy, engineering, referenceNumber
  */
 export async function rfcVerifyCreatedBom(params = {}) {
+  assertResolvedServer(params, 'rfcVerifyCreatedBom', params.client);
   const {
     material,
     plant,
@@ -988,25 +1111,28 @@ export async function rfcVerifyCreatedBom(params = {}) {
       });
     }
 
-    const sapComponents = rawStpoRows.map((r) => {
-      const p = r.WA.split('|');
-      const getVal = (fname) => {
-        const idx = stpoFieldMap[fname];
-        return idx !== undefined ? p[idx]?.trim() : '';
-      };
-      return {
-        itemNo: getVal('POSNR'),
-        component: getVal('IDNRK').replace(/^0+/, ''),
-        rawComponent: getVal('IDNRK'),
-        quantity: parseFloat(getVal('MENGE')) || 0,
-        unit: getVal('MEINS'),
-        itemCategory: getVal('POSTP'),
-        storageLocation: getVal('LGORT'),
-        costingRelevancy: getVal('SANKA'),
-        engineering: getVal('SANKO'),
-        referenceNumber: getVal('POTX1')
-      };
-    });
+    const sapComponents = sortBomComponents(
+      rawStpoRows.map((r) => {
+        const p = r.WA.split('|');
+        const getVal = (fname) => {
+          const idx = stpoFieldMap[fname];
+          return idx !== undefined ? p[idx]?.trim() : '';
+        };
+        return {
+          itemNode: getVal('STLKN'),
+          itemNo: getVal('POSNR'),
+          component: getVal('IDNRK').replace(/^0+/, ''),
+          rawComponent: getVal('IDNRK'),
+          quantity: parseFloat(getVal('MENGE')) || 0,
+          unit: getVal('MEINS'),
+          itemCategory: getVal('POSTP'),
+          storageLocation: getVal('LGORT'),
+          costingRelevancy: getVal('SANKA'),
+          engineering: getVal('SANKO'),
+          referenceNumber: getVal('POTX1')
+        };
+      })
+    );
 
     // Compare each expected component
     expectedComponents.forEach((exp, idx) => {
@@ -1068,6 +1194,7 @@ export async function createBomFromData({
   source = 'single',
   fileName = ''
 }) {
+  assertResolvedServer(server, 'createBomFromData', client);
   if (!bom) {
     throw new Error('No BOM data provided for creation.');
   }
@@ -1086,7 +1213,23 @@ export async function createBomFromData({
   const mat = String(bom.material).trim().toUpperCase();
   const plant = String(bom.plant).trim();
   const usage = String(bom.bomUsage || '1').trim();
-  const alt = String(bom.alternativeBom || '1').trim();
+  const rawAlt = String(bom.alternativeBom ?? '').trim();
+  const isAutoAlt = source === 'single' && !rawAlt;
+  let alt = isAutoAlt ? '' : String(bom.alternativeBom || '1').trim();
+
+  const hasVariantEdits = source === 'single' && Array.isArray(bom.variantEdits) && bom.variantEdits.length > 0;
+  if (hasVariantEdits) {
+    const varValidation = validateVariantEditsPayload(bom.variantEdits);
+    if (!varValidation.valid) {
+      return {
+        success: false,
+        status: 'FAILED',
+        bomNumber: '',
+        message: varValidation.errors[0] || 'Invalid variant deviation quantity input.',
+        discrepancies: varValidation.errors
+      };
+    }
+  }
 
   // Resolve base unit if not provided
   let resolvedBaseUnit = bom.baseUnit;
@@ -1101,13 +1244,14 @@ export async function createBomFromData({
       const mockEntry = (mp.mara || []).find((m) => m.MATNR === mat || toSapMatnr(m.MATNR) === matSap);
       if (mockEntry?.MEINS) {
         resolvedBaseUnit = mockEntry.MEINS;
-      } else if (process.env.USE_MOCK_SAP === 'true') {
+      } else if (process.env.USE_MOCK_SAP === 'true' && !mat.includes('NO_UNIT')) {
         resolvedBaseUnit = 'EA';
       }
     }
   }
 
-  if (!resolvedBaseUnit && client && !client.isMock) {
+  const readMaraBatch = null;
+  if (!resolvedBaseUnit && client && !client.isMock && readMaraBatch) {
     try {
       const maraBatch = await readMaraBatch([mat], { server, client });
       if (maraBatch?.[mat]?.meins || maraBatch?.[mat]?.MEINS) {
@@ -1126,52 +1270,163 @@ export async function createBomFromData({
     };
   }
 
-  // 1. Execute rfcCreateBom with full field set
-  const createResult = await rfcCreateBom({
-    material: mat,
-    plant,
-    bomUsage: usage,
-    alternativeBom: alt,
-    validFrom: bom.validFromSap || bom.validFrom,
-    baseQty: bom.baseQty,
-    baseUnit: resolvedBaseUnit,
-    bomStatus: bom.bomStatus ? String(bom.bomStatus).padStart(2, '0') : '01',
-    altText: bom.altText,
-    changeNo: bom.changeNo,
-    components: (bom.components || []).map((c) => {
-      let unit = c.unit || c.COMP_UNIT;
-      if (!unit) {
-        const compSap = toSapMatnr(c.component);
-        const sId = server?.id || 'default';
-        const cached = materialUnitsCache.get(`${sId}:${compSap}`);
-        if (cached?.meins) {
-          unit = cached.meins;
-        } else {
-          const mp = loadMockMaterialPlants();
-          const mockEntry = (mp.mara || []).find((m) => m.MATNR === compSap || toSapMatnr(m.MATNR) === compSap);
-          if (mockEntry?.MEINS) unit = mockEntry.MEINS;
-        }
-      }
-      return {
-        ...c,
-        component: toSapMatnr(c.component),
-        unit: unit || ''
-      };
-    }),
-    server,
-    client
-  });
-
-  if (!createResult.success) {
+  const rawList = Array.isArray(bom.components) ? bom.components : [];
+  const itemAssign = assignSequentialBomItemNumbers({ newItems: rawList });
+  if (!itemAssign.ok) {
     return {
       success: false,
+      verified: false,
       status: 'FAILED',
+      code: itemAssign.overflow ? 'ITEM_NUMBER_OVERFLOW' : 'VALIDATION_ERROR',
       bomNumber: '',
-      message: createResult.message || 'Creation rejected by SAP BAPI.',
-      discrepancies: [],
-      returnMessages: createResult.returnMessages || []
+      message: itemAssign.error,
+      discrepancies: []
     };
   }
+
+  const mappedComponents = rawList.map((c, cIdx) => {
+    let unit = c.unit || c.COMP_UNIT;
+    if (!unit) {
+      const compSap = toSapMatnr(c.component);
+      const sId = server?.id || 'default';
+      const cached = materialUnitsCache.get(`${sId}:${compSap}`);
+      if (cached?.meins) {
+        unit = cached.meins;
+      } else {
+        const mp = loadMockMaterialPlants();
+        const mockEntry = (mp.mara || []).find((m) => m.MATNR === compSap || toSapMatnr(m.MATNR) === compSap);
+        if (mockEntry?.MEINS) unit = mockEntry.MEINS;
+      }
+    }
+    return {
+      ...c,
+      itemNo: itemAssign.items[cIdx],
+      component: toSapMatnr(c.component),
+      unit: unit || ''
+    };
+  });
+
+  const executeSingleOrAutoCreate = async () => {
+    const invokeCreate = (targetAlt) => rfcCreateBom({
+      material: mat,
+      plant,
+      bomUsage: usage,
+      alternativeBom: targetAlt,
+      rejectIfExists: source === 'single',
+      validFrom: bom.validFromSap || bom.validFrom,
+      baseQty: bom.baseQty,
+      baseUnit: resolvedBaseUnit,
+      bomStatus: bom.bomStatus ? String(bom.bomStatus).padStart(2, '0') : '01',
+      altText: bom.altText,
+      changeNo: bom.changeNo,
+      components: mappedComponents,
+      server,
+      client
+    });
+
+    if (isAutoAlt) {
+      clearBomAlternativesCache({ serverId: server?.id, material: mat, plant, bomUsage: usage });
+      const resolved = await resolveTargetAlternativeForCopy({
+        targetMaterial: mat,
+        targetPlant: plant,
+        targetUsage: usage,
+        targetAlternative: '',
+        server,
+        client
+      });
+      if (resolved?.noFreeAlternative || !resolved?.targetAlternative) {
+        return {
+          success: false,
+          status: 'FAILED',
+          bomNumber: '',
+          message: resolved?.message || 'No free alternative BOM left (highest existing alternative is 99).',
+          discrepancies: []
+        };
+      }
+      alt = String(resolved.targetAlternative).padStart(2, '0');
+    }
+
+    if (isAutoAlt && mockBomCreateRaceHook) {
+      await mockBomCreateRaceHook({ attempt: 1, material: mat, plant, bomUsage: usage, alternativeBom: alt });
+    }
+
+    // 1. Execute rfcCreateBom with full field set
+    let createResult = await invokeCreate(alt);
+
+    // If auto-selected alternative raced with another creation in SAP, recompute once and retry once
+    if (!createResult.success && isAutoAlt && isAlternativeAlreadyExistsError(createResult)) {
+      const attemptedNum = parseInt(alt, 10);
+      clearBomAlternativesCache({ serverId: server?.id, material: mat, plant, bomUsage: usage });
+      const retryResolved = await resolveTargetAlternativeForCopy({
+        targetMaterial: mat,
+        targetPlant: plant,
+        targetUsage: usage,
+        targetAlternative: '',
+        allocatedAlternatives: isNaN(attemptedNum) ? [] : [attemptedNum],
+        server,
+        client
+      });
+      if (retryResolved?.noFreeAlternative || !retryResolved?.targetAlternative) {
+        return {
+          success: false,
+          status: 'FAILED',
+          bomNumber: '',
+          message: retryResolved?.message || 'No free alternative BOM left (highest existing alternative is 99).',
+          discrepancies: [],
+          returnMessages: createResult.returnMessages || []
+        };
+      }
+      const retryAlt = String(retryResolved.targetAlternative).padStart(2, '0');
+      if (mockBomCreateRaceHook) {
+        await mockBomCreateRaceHook({ attempt: 2, material: mat, plant, bomUsage: usage, alternativeBom: retryAlt });
+      }
+      const retryResult = await invokeCreate(retryAlt);
+      if (!retryResult.success) {
+        return {
+          success: false,
+          status: 'FAILED',
+          bomNumber: '',
+          message: `BOM creation failed after retrying with alternative ${retryAlt} (alternative ${alt} was taken concurrently): ${retryResult.message || 'Creation rejected by SAP BAPI.'}`,
+          discrepancies: [],
+          returnMessages: retryResult.returnMessages || []
+        };
+      }
+      alt = retryAlt;
+      createResult = retryResult;
+    } else if (!createResult.success) {
+      return {
+        success: false,
+        status: 'FAILED',
+        bomNumber: '',
+        message: createResult.message || 'Creation rejected by SAP BAPI.',
+        discrepancies: [],
+        returnMessages: createResult.returnMessages || []
+      };
+    }
+
+    return { createResult };
+  };
+
+  const lockUserId = user?.id || user?.email || 'anonymous';
+  const createOutcome = isAutoAlt
+    ? await bomLockService.withLock(
+        {
+          server,
+          serverId: server?.id || 'default',
+          material: mat,
+          plant,
+          bomUsage: usage,
+          alternative: 'AUTO',
+          userId: lockUserId
+        },
+        executeSingleOrAutoCreate
+      )
+    : await executeSingleOrAutoCreate();
+
+  if (!createOutcome?.createResult) {
+    return createOutcome;
+  }
+  const createResult = createOutcome.createResult;
 
   // 2. Strict read-back verification
   let verification = { verified: true, status: 'SUCCESS', discrepancies: [], sapHeader: null, sapComponents: [] };
@@ -1201,6 +1456,73 @@ export async function createBomFromData({
     };
   }
 
+  // 2b. Single Create BOM variant data save + read-back verification (never fails BOM creation)
+  let variantResult = null;
+  let variantWarning = null;
+  if (hasVariantEdits) {
+    try {
+      let sapItemsForVariant = Array.isArray(verification.sapComponents) ? verification.sapComponents : [];
+      if (sapItemsForVariant.length === 0) {
+        if (process.env.USE_MOCK_SAP === 'true' && !client) {
+          const altPadded = alt.padStart(2, '0');
+          const matSap = toSapMatnr(mat);
+          const mockBom = getActiveMockBoms().find(
+            (b) =>
+              (String(b.material).toUpperCase() === mat || toSapMatnr(b.material) === matSap) &&
+              String(b.plant) === plant &&
+              String(b.bomUsage || '1') === usage &&
+              String(b.alternativeBom || '1').padStart(2, '0') === altPadded
+          );
+          sapItemsForVariant = mockBom?.components || createResult.after?.components || [];
+        } else {
+          const readRes = await rfcGetBomDisplayData({
+            material: mat,
+            plant,
+            bomUsage: usage,
+            alternativeBom: alt,
+            server,
+            client
+          });
+          sapItemsForVariant = readRes?.components || [];
+        }
+      }
+
+      variantResult = await saveCreatedBomVariants({
+        server,
+        client,
+        material: mat,
+        plant,
+        bomUsage: usage,
+        alternative: alt,
+        variantEdits: bom.variantEdits,
+        expectedComponents: sortBomComponents(bom.components || []),
+        sapComponents: sortBomComponents(sapItemsForVariant),
+        user
+      });
+      if (variantResult?.warning) {
+        variantWarning = variantResult.warning;
+      }
+    } catch (varErr) {
+      variantWarning = {
+        code: 'VARIANT_SAVE_FAILED',
+        message: `Variant data save failed: ${varErr.message}`
+      };
+      variantResult = {
+        supported: true,
+        status: 'failed',
+        savedItems: [],
+        failedItems: bom.variantEdits.map((e) => ({
+          item: String(e.itemNo || e.item || '').padStart(4, '0'),
+          component: String(e.component || '').trim().toUpperCase(),
+          reason: `Variant data save error: ${varErr.message}`
+        })),
+        skippedItems: [],
+        totalRowsSaved: 0,
+        warning: variantWarning
+      };
+    }
+  }
+
   // 3. Security Audit Log per BOM
   auditLogger.logAction({
     user: user?.email || 'user',
@@ -1218,7 +1540,9 @@ export async function createBomFromData({
       componentCount: bom.components?.length || 0,
       source,
       verified: verification.verified,
-      status: verification.status
+      status: verification.status,
+      ...(variantResult ? { variantResult } : {}),
+      ...(variantWarning ? { variantWarning } : {})
     }
   });
 
@@ -1239,8 +1563,10 @@ export async function createBomFromData({
     returnMessages: createResult.returnMessages || [],
     readBack: {
       header: verification.sapHeader,
-      components: verification.sapComponents
-    }
+      components: sortBomComponents(verification.sapComponents || [])
+    },
+    ...(variantResult ? { variantResult } : {}),
+    ...(variantWarning ? { variantWarning } : {})
   };
 }
 
@@ -1248,6 +1574,7 @@ export async function createBomFromData({
  * Bulk BOM Creation sequential execution
  */
 export async function rfcBatchCreateBoms(params = {}) {
+  assertResolvedServer(params, 'rfcBatchCreateBoms', params.client);
   const {
     boms = [],
     server,

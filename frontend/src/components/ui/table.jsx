@@ -3,12 +3,19 @@ import { cn } from "@/lib/utils"
 
 function Table({
   className,
+  containerClassName,
+  containerStyle,
+  containerRef,
+  containerProps,
   ...props
 }) {
   return (
     <div
+      ref={containerRef}
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className={cn("relative w-full overflow-x-auto", containerClassName)}
+      style={containerStyle}
+      {...containerProps}
     >
       <table
         data-slot="table"

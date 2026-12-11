@@ -5,6 +5,7 @@ import MaterialRestrictValueRangeModal from './MaterialRestrictValueRangeModal';
 import PlantValueHelpModal from './PlantValueHelpModal';
 import StorageLocationValueHelpModal from './StorageLocationValueHelpModal';
 import BomUsageValueHelpModal from './BomUsageValueHelpModal';
+import GenericValueHelpModal from './GenericValueHelpModal';
 
 /**
  * SAP-style Value Help Input wrapper supporting F4 hotkey and matchcode icon button.
@@ -12,7 +13,7 @@ import BomUsageValueHelpModal from './BomUsageValueHelpModal';
  */
 const ValueHelpInput = forwardRef(function ValueHelpInput(
   {
-    kind = 'material', // 'material' | 'plant' | 'storageLocation' | 'sloc' | 'bomUsage' | 'usage'
+    kind = 'material', // 'material' | 'plant' | 'storageLocation' | 'sloc' | 'bomUsage' | 'usage' | 'bomStatus' | 'itemCategory'
     value = '',
     onChange,
     onSelect,
@@ -25,6 +26,7 @@ const ValueHelpInput = forwardRef(function ValueHelpInput(
     readOnly = false,
     placeholder,
     isTable = false,
+    compact = false,
     hasError = false,
     onKeyDown,
     onFocus,
@@ -103,7 +105,24 @@ const ValueHelpInput = forwardRef(function ValueHelpInput(
     setIsRestrictOpen(true);
   };
 
-  const handleSelection = (selectedVal, fullRecord) => {
+  // SAP keys (material, plant, storage location, usage, status, item category) are stored in capitals.
+  // Convert as the user types, so "rfst" is never sent to SAP (it would find nothing).
+  const handleChange = (e) => {
+    if (!onChange) return;
+    const el = e.target;
+    const raw = String(el.value ?? '');
+    const upper = raw.toUpperCase();
+    if (upper !== raw) {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      el.value = upper;
+      try { if (start !== null) el.setSelectionRange(start, end); } catch { /* not a text input */ }
+    }
+    onChange(e);
+  };
+
+  const handleSelection = (rawSelectedVal, fullRecord) => {
+    const selectedVal = String(rawSelectedVal ?? '').toUpperCase();
     setIsOpen(false);
     setIsRestrictOpen(false);
     setIsResultsOpen(false);
@@ -150,14 +169,14 @@ const ValueHelpInput = forwardRef(function ValueHelpInput(
 
   return (
     <div
-      className={`rx-value-help-container ${isTable ? 'rx-value-help-table' : ''} ${disabled || readOnly ? 'rx-disabled' : ''} ${hasError ? 'rx-value-help-error' : ''}`}
+      className={`rx-value-help-container ${isTable ? 'rx-value-help-table' : ''} ${compact ? 'rx-value-help-compact' : ''} ${disabled || readOnly ? 'rx-disabled' : ''} ${hasError ? 'rx-value-help-error' : ''}`}
       style={wrapperStyle}
     >
       <input
         ref={inputRef}
         type="text"
         value={value}
-        onChange={onChange}
+        onChange={handleChange}
         onKeyDown={handleKeyDown}
         onFocus={onFocus}
         onBlur={onBlur}
@@ -224,6 +243,14 @@ const ValueHelpInput = forwardRef(function ValueHelpInput(
           isOpen={isOpen}
           initialValue={String(value || '')}
           plant={plant}
+          onSelect={handleSelection}
+          onClose={handleClose}
+        />
+      ) : kind === 'bomStatus' || kind === 'itemCategory' ? (
+        <GenericValueHelpModal
+          kind={kind}
+          isOpen={isOpen}
+          initialValue={String(value || '')}
           onSelect={handleSelection}
           onClose={handleClose}
         />

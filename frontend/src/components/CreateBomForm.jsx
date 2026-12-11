@@ -3,6 +3,7 @@ import {
   Copy,
   AlertCircle,
   ArrowRight,
+  ArrowDown,
   X,
   Calendar,
   Layers,
@@ -170,32 +171,30 @@ export default function CreateBomForm({
       missing.push(`Source: ${srcAltRes.error}`);
     }
 
-    // Check existence if format passed
-    if (!errors.sourceMaterial && formData.sourceMaterial.trim()) {
-      const existRes = await checkFieldExistence({
-        kind: 'material',
-        value: formData.sourceMaterial.trim(),
-        plant: formData.sourcePlant,
-        serverId: currentServerId
-      });
-      if (!existRes.valid && existRes.error) {
-        errors.sourceMaterial = existRes.error;
-        missing.push(`Source: ${existRes.error}`);
-      }
+    // Show progress at once: the existence checks below already talk to SAP
+    setIsValidating(true);
+    setValidationResult(null);
+
+    // Check existence if format passed (material and plant in parallel; each gives up after a short wait)
+    const [matExist, plantExist] = await Promise.all([
+      !errors.sourceMaterial && formData.sourceMaterial.trim()
+        ? checkFieldExistence({ kind: 'material', value: formData.sourceMaterial.trim(), plant: formData.sourcePlant, serverId: currentServerId })
+        : null,
+      !errors.sourcePlant && formData.sourcePlant.trim()
+        ? checkFieldExistence({ kind: 'plant', value: formData.sourcePlant.trim(), serverId: currentServerId })
+        : null
+    ]);
+    if (matExist && !matExist.valid && matExist.error) {
+      errors.sourceMaterial = matExist.error;
+      missing.push(`Source: ${matExist.error}`);
     }
-    if (!errors.sourcePlant && formData.sourcePlant.trim()) {
-      const existRes = await checkFieldExistence({
-        kind: 'plant',
-        value: formData.sourcePlant.trim(),
-        serverId: currentServerId
-      });
-      if (!existRes.valid && existRes.error) {
-        errors.sourcePlant = existRes.error;
-        missing.push(`Source: ${existRes.error}`);
-      }
+    if (plantExist && !plantExist.valid && plantExist.error) {
+      errors.sourcePlant = plantExist.error;
+      missing.push(`Source: ${plantExist.error}`);
     }
 
     if (missing.length > 0) {
+      setIsValidating(false);
       setFieldErrors((prev) => ({ ...prev, ...errors }));
       const msg = 'Please enter valid Source Material, Plant, and BOM Usage to validate.';
       setValidationError(msg);
@@ -214,8 +213,6 @@ export default function CreateBomForm({
       return;
     }
 
-    setIsValidating(true);
-    setValidationResult(null);
 
     try {
       const res = await validateSourceBom({
@@ -441,7 +438,7 @@ export default function CreateBomForm({
             badge={
               <Badge
                 variant="outline"
-                className="rx-copy-card-badge font-semibold text-xs px-2.5 py-0.5 rounded-[var(--radius-badge,4px)] bg-[var(--color-blue-50)] text-[var(--color-blue-700)] border-[var(--color-blue-200)] shadow-none shrink-0"
+                className="rx-copy-card-badge font-semibold text-xs px-2.5 py-0.5 rounded-[var(--radius-badge)] bg-[var(--color-blue-50)] text-[var(--color-blue-700)] border-[var(--color-blue-200)] shadow-none shrink-0"
               >
                 Source
               </Badge>
@@ -541,7 +538,7 @@ export default function CreateBomForm({
               <div className="rx-field-label text-[13px] font-semibold flex items-center gap-1 invisible select-none" aria-hidden="true">
                 <span>Valid From</span>
               </div>
-              <div className="flex items-center justify-end w-full" style={{ height: 'var(--size-form-input-height, 40px)' }}>
+              <div className="flex items-center justify-end w-full" style={{ height: 'var(--size-form-input-height)' }}>
                 <button
                   type="button"
                   id="validateSourceBomBtn"
@@ -552,7 +549,7 @@ export default function CreateBomForm({
                     isValidated && "is-validated"
                   )}
                   style={{
-                    height: 'var(--size-button-sm-height, 32px)',
+                    height: 'var(--size-button-sm-height)',
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 8
@@ -582,10 +579,11 @@ export default function CreateBomForm({
             </div>
           </FormSection>
 
-          {/* Visual Connector Arrow */}
-          <div className="hidden min-[1100px]:flex flex-col items-center justify-center self-center my-auto p-2" aria-hidden="true">
+          {/* Visual Connector Arrow: Right arrow on desktop (>=1100px), Down arrow on phone/tablet (<1100px) */}
+          <div className="flex flex-col items-center justify-center self-center my-auto p-2" aria-hidden="true">
             <div className="w-10 h-10 rounded-full bg-[var(--color-blue-50)] border border-[var(--color-blue-200)] flex items-center justify-center text-[var(--color-blue-600)] shadow-sm">
-              <ArrowRight size={18} strokeWidth={2} />
+              <ArrowRight size={18} strokeWidth={2} className="hidden min-[1100px]:block copy-bom-responsive-arrow-right" />
+              <ArrowDown size={18} strokeWidth={2} className="block min-[1100px]:hidden copy-bom-responsive-arrow-down" />
             </div>
           </div>
 
@@ -595,7 +593,7 @@ export default function CreateBomForm({
             badge={
               <Badge
                 variant="outline"
-                className="rx-copy-card-badge font-semibold text-xs px-2.5 py-0.5 rounded-[var(--radius-badge,4px)] bg-[var(--color-blue-50)] text-[var(--color-blue-700)] border-[var(--color-blue-200)] shadow-none shrink-0"
+                className="rx-copy-card-badge font-semibold text-xs px-2.5 py-0.5 rounded-[var(--radius-badge)] bg-[var(--color-blue-50)] text-[var(--color-blue-700)] border-[var(--color-blue-200)] shadow-none shrink-0"
               >
                 Target
               </Badge>
@@ -863,7 +861,7 @@ export default function CreateBomForm({
               <button
                 type="submit"
                 className="rx-btn rx-btn-primary"
-                title="Proceed to Copy BOM proposal"
+                title="Review the copy before it runs"
                 disabled={isSubmitting}
                 
               >

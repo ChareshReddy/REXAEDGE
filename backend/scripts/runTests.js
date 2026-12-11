@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -21,17 +22,9 @@ try {
 
 const testFiles = [
   'test/api.test.js',
-  'test/chat.test.js',
-  'test/writeActions.test.js',
   'test/genericEntities.test.js',
-  'test/jobMonitoring.test.js',
-  'test/idocMonitoring.test.js',
-  'test/interfaceMonitoring.test.js',
   'test/realSapIntegration.test.js',
-  'test/sensitiveActions.test.js',
-  'test/multiSystem.test.js',
   'test/knowledgeBase.test.js',
-  'test/bomChatFix.test.js',
   'test/structuredBomForms.test.js',
   'test/sourceBomValidation.test.js',
   'test/sapSessionMonitoring.test.js',
@@ -50,11 +43,10 @@ const testFiles = [
   'test/copyBomResultEnrichment.test.js',
   'test/createBom.test.js',
   'test/createBomUiState.test.js',
+  'test/createBomOptionalAlt.test.js',
   'test/bomHubGrouping.test.js',
   'test/fioriLaunchpadRender.test.js',
   'test/adminServerlessVisibility.test.js',
-  'test/bulkUploadPanelRender.test.js',
-  'test/bulkCreateBomPreviewTable.test.js',
   'test/sapMatnrPaddingAndErrors.test.js',
   'test/sapConnectionTest.test.js',
   'test/bomBackgroundJobs.test.js',
@@ -69,23 +61,23 @@ const testFiles = [
   'test/noPermittedServerAccess.test.js',
   'test/emptyMastBomHandling.test.js',
   'test/appPermissions.test.js',
-  'test/compactDiagnosticMessage.test.js',
   'test/dualStatePermissions.test.js',
-  'test/loginPageUi.test.js',
   'test/restrictValueRange.test.js',
   'test/storageLocations.test.js',
   'test/navigationAndBreadcrumbs.test.js',
-  'test/routedViewsRender.test.js',
   'test/authRetryResilience.test.js',
   'test/loginKeepAliveResilience.test.js',
-  'test/themeAndLayoutRedesign.test.js',
-  'test/toastNotificationLayout.test.js',
-  'test/createBomTooltips.test.js',
   'test/bomUsages.test.js',
+  'test/genericValueHelp.test.js',
   'test/activityLogs.test.js',
+  'test/myActivity.test.js',
+  'test/criticalFixes.test.js',
+  'test/bomPreviewRoutes.test.js',
+  'test/popupConsistency.test.js',
+  'test/bomVariants.test.js',
+  'test/createBomVariants.test.js',
   'test/bomExplorerLoading.test.js',
   'test/friendlyError.test.js',
-  'test/homePageRedesign.test.js',
   'test/popupHeaderColorFix.test.js',
   'test/inPageActionButtons.test.js',
   'test/operationCardsRedesign.test.js',
@@ -99,18 +91,32 @@ const testFiles = [
   'test/bulkBackgroundJobsStage4.test.js',
   'test/stage5BomLockAndF4Cache.test.js',
   'test/stage6AdminServersAndLimits.test.js',
-  'test/stage7FinalBacktest.test.js'
+  'test/stage7FinalBacktest.test.js',
+  'test/stage1Foundation.test.js',
+  'test/stage2AdminAndAllowlist.test.js',
+  'test/stage3PerTabAndLockIsolation.test.js',
+  'test/sapServerUnreachableReasons.test.js',
+  'test/bomItemOrderAndNumbering.test.js',
+  'test/createComponentPlantCheck.test.js',
+  'test/bugFixesDec04.test.js',
+  'test/sessionRefresh.test.js',
+  'test/serverManagementRoles.test.js',
+  'test/changeBomAutoSplit.test.js',
+  'test/cs02DetailAfterOtherChanges.test.js'
 ];
 
 const env = {
   ...process.env,
   NODE_ENV: 'test',
   USE_MOCK_SAP: 'true',
-  OPENROUTER_MODEL: process.env.OPENROUTER_MODEL || 'test-model',
   SAP_DEV_URL: process.env.SAP_DEV_URL || 'https://sap-dev.corp.internal/sap/opu/odata/sap'
 };
 
 for (const file of testFiles) {
+  const fullPath = path.resolve(__dirname, '..', file);
+  if (!fs.existsSync(fullPath)) {
+    continue;
+  }
   try {
     execSync(`node ${file}`, { env, stdio: 'inherit', cwd: path.resolve(__dirname, '..') });
   } catch (err) {

@@ -12,7 +12,9 @@ const MAX_QUEUE_SIZE = 1000;
 const BATCH_FLUSH_INTERVAL_MS = 1000;
 const BATCH_FLUSH_SIZE = 25;
 
-let isSchemaConfigured = true; // Optimistic, set to false on 42P01/PGRST205
+// Optimistic, set to false on 42P01/PGRST205. Never on under automated tests, so tests
+// cannot write log rows to the live database configured in .env.
+let isSchemaConfigured = process.env.NODE_ENV !== 'test';
 let lastSchemaCheck = 0;
 
 const auditQueue = [];
@@ -241,7 +243,8 @@ export function logError({
  * Probes whether the database tables exist in Supabase.
  */
 export async function checkLogSchema() {
-  if (!isLiveSupabaseConfigured) {
+  // Automated tests must never write log rows to the live database
+  if (!isLiveSupabaseConfigured || process.env.NODE_ENV === 'test') {
     isSchemaConfigured = false;
     return false;
   }
@@ -278,10 +281,14 @@ export async function queryAuditLogs({
   startDate,
   endDate,
   userEmail,
+  userId,
   action,
+  feature,
   serverId,
   status,
-  q
+  q,
+  columns = '*',
+  minPageSize = 10
 } = {}) {
   const isReady = await checkLogSchema();
   if (!isReady) {
@@ -298,20 +305,22 @@ export async function queryAuditLogs({
   }
 
   const p = Math.max(1, Number(page) || 1);
-  const size = Math.min(100, Math.max(10, Number(pageSize) || 50));
+  const size = Math.min(100, Math.max(minPageSize, Number(pageSize) || 50));
   const from = (p - 1) * size;
   const to = from + size - 1;
 
   try {
     let query = liveSupabase
       .from('audit_logs')
-      .select('*', { count: 'exact' })
+      .select(columns, { count: 'exact' })
       .order('created_at', { ascending: false })
       .range(from, to);
 
     if (startDate) query = query.gte('created_at', startDate);
     if (endDate) query = query.lte('created_at', endDate);
+    if (userId) query = query.eq('user_id', userId);
     if (userEmail) query = query.ilike('user_email', `%${userEmail.trim()}%`);
+    if (feature) query = query.eq('feature', feature);
     if (action) query = query.eq('action', action);
     if (serverId) query = query.eq('server_id', serverId);
     if (status) query = query.eq('status', status);

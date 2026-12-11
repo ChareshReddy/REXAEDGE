@@ -8,38 +8,42 @@
   width: 100%;
   max-width: 1400px;
   margin: 0 auto;
-  padding: var(--space-24, 24px) var(--page-gutter, 32px) var(--space-32, 32px);
+  padding: var(--space-24) var(--page-gutter) var(--space-32);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: var(--space-24, 24px);
-  font-family: var(--font-sans, 'Inter', sans-serif);
-  color: var(--color-text, #0F2742);
-  background-color: var(--color-page-bg, #F5F8FB);
+  gap: var(--space-24);
+  font-family: var(--font-sans);
+  color: var(--color-text);
+  background-color: var(--color-page-bg);
   min-height: 100%;
   flex: 1;
 }
 
 /* ----------------------------------------------------------------------------
-   1. HERO BAND (Full content width, 16px radius, navy-to-blue gradient, subtle pattern)
+   1. HERO BAND
    ---------------------------------------------------------------------------- */
 .rexa-home-page .rx-home-hero {
   position: relative;
   overflow: hidden;
   width: 100%;
   flex-shrink: 0;
-  min-height: var(--size-hero-min-height, 120px);
-  border-radius: var(--radius-xl, 16px);
-  background: var(--hero-bg-gradient, linear-gradient(135deg, var(--color-navy-900, #00204E) 0%, var(--color-navy-800, #05396B) 50%, var(--color-blue-600, #02579A) 100%));
-  padding: var(--space-28, 28px) var(--space-32, 32px);
+  min-height: 4.75rem;
+  border-radius: var(--radius-xl);
+  background: var(--hero-bg-gradient);
+  padding: var(--space-16) var(--space-28);
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 32, 78, 0.08));
+  box-shadow: var(--shadow-md);
 }
 
-/* Subtle Geometric Pattern Overlay (SVG, 6% opacity, matching login left panel) */
+.rexa-home-page .rx-home-hero.rx-home-hero-prod {
+  border: 1px solid var(--color-danger-border);
+  box-shadow: var(--shadow-md), inset 4px 0 0 var(--hero-status-dot-offline);
+}
+
 .rexa-home-page .rx-hero-pattern-overlay {
   position: absolute;
   inset: 0;
@@ -55,155 +59,369 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  gap: var(--space-16, 16px);
+  gap: var(--space-16);
 }
 
 .rexa-home-page .rx-hero-text {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6, 6px);
+  gap: var(--space-6);
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .rexa-home-page .rx-hero-title {
-  font-size: var(--font-size-28, 28px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-text-inverse, #FFFFFF);
+  font-size: var(--font-size-28);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-inverse);
   margin: 0;
-  line-height: var(--line-height-tight, 1.25);
+  line-height: var(--line-height-tight);
   letter-spacing: -0.01em;
 }
 
-.rexa-home-page .rx-hero-subtitle {
-  font-size: var(--font-size-16, 16px);
-  font-weight: var(--font-weight-regular, 400);
-  color: var(--color-blue-100, #DCE8F1);
-  margin: 0;
-  line-height: var(--line-height-normal, 1.4);
-}
-
-.rexa-home-page .rx-hero-status-pill {
+.rexa-home-page .rx-hero-activity-pill {
   display: inline-flex;
   align-items: center;
-  align-self: center;
-  gap: var(--space-8, 8px);
-  padding: var(--space-6, 6px) var(--space-14, 14px);
-  border-radius: var(--radius-full, 9999px);
-  background-color: var(--hero-pill-bg, rgba(255, 255, 255, 0.16));
-  border: 1px solid var(--hero-pill-border, rgba(255, 255, 255, 0.28));
-  color: var(--color-text-inverse, #FFFFFF);
-  font-size: var(--font-size-13, 13px);
-  font-weight: var(--font-weight-medium, 500);
+  justify-content: center;
+  gap: var(--space-6);
+  height: var(--space-32);
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-full);
+  background-color: var(--hero-pill-bg);
+  border: 1px solid var(--hero-pill-border);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-medium);
   line-height: 1;
-  user-select: none;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.rexa-home-page .rx-hero-activity-pill:hover {
+  background-color: var(--hero-pill-border);
+  border-color: var(--color-text-inverse);
+  color: var(--color-text-inverse);
+}
+
+.rexa-home-page .rx-hero-activity-pill:hover .rx-hero-activity-arrow {
+  transform: translateX(2px);
+}
+
+.rexa-home-page .rx-hero-activity-arrow {
+  transition: transform var(--transition-fast);
+}
+
+.rexa-home-page .rx-hero-activity-pill:focus-visible {
+  outline: 2px solid var(--color-text-inverse);
+  outline-offset: var(--space-2);
+}
+
+.rexa-home-page .rx-hero-status-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-normal);
+  color: var(--color-text-inverse);
+}
+
+.rexa-home-page .rx-hero-status-text-group {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  font-weight: var(--font-weight-regular);
+}
+
+.rexa-home-page .rx-hero-status-prefix {
+  white-space: pre;
   flex-shrink: 0;
 }
 
+.rexa-home-page .rx-hero-status-server {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rexa-home-page .rx-hero-status-break {
+  display: none;
+}
+
+.rexa-home-page .rx-hero-status-segment {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rexa-home-page .rx-hero-status-divider {
+  display: inline-block;
+  width: 1px;
+  height: var(--space-14);
+  background-color: var(--color-text-inverse);
+  opacity: 0.35;
+  margin-inline: var(--space-12);
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.rexa-home-page .rx-hero-status-segment[data-wrapped="true"] > .rx-hero-status-divider {
+  display: none;
+}
+
+.rexa-home-page .rx-hero-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rexa-home-page .rx-hero-status-state {
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-14);
+}
+
 .rexa-home-page .rx-hero-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full, 9999px);
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-full);
   flex-shrink: 0;
 }
 
 .rexa-home-page .rx-hero-status-dot.rx-dot-online {
-  background-color: var(--hero-status-dot-online, #34D399);
-  box-shadow: 0 0 6px var(--hero-status-dot-online, #34D399);
+  background-color: var(--hero-status-dot-online);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hero-status-dot-online) 25%, transparent);
+}
+
+.rexa-home-page .rx-hero-status-dot.rx-dot-checking {
+  background-color: var(--color-blue-200);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-blue-200) 25%, transparent);
+  animation: rx-hero-dot-pulse 1.5s ease-in-out infinite;
 }
 
 .rexa-home-page .rx-hero-status-dot.rx-dot-offline {
-  background-color: var(--hero-status-dot-offline, #F87171);
+  background-color: var(--hero-status-dot-offline);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hero-status-dot-offline) 25%, transparent);
 }
 
-.rexa-home-page .rx-hero-status-text {
-  color: var(--color-text-inverse, #FFFFFF);
-  line-height: 1;
+.rexa-home-page .rx-hero-status-dot.rx-dot-amber {
+  background-color: var(--color-warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning) 25%, transparent);
+}
+
+.rexa-home-page .rx-hero-status-link {
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) 0;
+  transition: opacity var(--transition-fast);
+}
+
+.rexa-home-page .rx-hero-status-link:hover {
+  opacity: 0.85;
+  color: var(--color-text-inverse);
+}
+
+.rexa-home-page .rx-hero-status-link:focus-visible {
+  outline: 2px solid var(--color-text-inverse);
+  outline-offset: var(--space-2);
+}
+
+@keyframes rx-hero-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+/* Zero-servers Onboarding Banner */
+.rexa-home-page .rx-home-no-servers-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+  padding: var(--space-14) var(--space-20);
+  background-color: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
+  border-radius: var(--radius-lg);
+  color: var(--color-navy-900);
+  box-sizing: border-box;
+}
+
+.rexa-home-page .rx-no-servers-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.rexa-home-page .rx-no-servers-title {
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-14);
+  color: var(--color-navy-900);
+}
+
+.rexa-home-page .rx-no-servers-desc {
+  font-size: var(--font-size-13);
+  color: var(--color-text-secondary);
+}
+
+.rexa-home-page .rx-no-servers-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  height: var(--size-button-height);
+  padding: 0 var(--space-16);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  background-color: var(--color-navy-900);
+  color: var(--color-text-inverse);
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rexa-home-page .rx-no-servers-btn:hover {
+  background-color: var(--color-navy-800);
+}
+
+.rexa-home-page .rx-no-servers-btn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
 }
 
 /* ----------------------------------------------------------------------------
-   2. FILTER STRIP: CATEGORY CHIPS (Directly below hero with 20px spacing)
+   2. FILTER STRIP: CATEGORY CHIPS & SEARCH FILTER (>= 8 available modules)
    ---------------------------------------------------------------------------- */
 .rexa-home-page .rx-home-filter-strip {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
   width: 100%;
 }
 
 .rexa-home-page .rx-category-chips {
   display: flex;
   align-items: center;
-  gap: var(--space-8, 8px);
+  gap: var(--space-8);
   flex-wrap: wrap;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rexa-home-page .rx-home-search-wrap {
+  width: 16rem;
+  flex-shrink: 0;
 }
 
 .rexa-home-page .rx-chip-btn {
-  height: 36px;
-  min-height: 36px;
-  padding: 0 var(--space-14, 14px);
-  border-radius: var(--radius-full, 9999px);
-  border: 1px solid var(--color-border, #D9E2EC);
-  background-color: var(--color-surface, #FFFFFF);
-  color: var(--color-text-secondary, #4A5F77);
-  font-size: var(--font-size-14, 14px);
-  font-weight: var(--font-weight-medium, 500);
+  height: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-14);
+  font-weight: var(--font-weight-medium);
   font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-8, 8px);
+  gap: var(--space-8);
   box-sizing: border-box;
   cursor: pointer;
   user-select: none;
-  transition: background-color var(--transition-fast, 150ms ease),
-              border-color var(--transition-fast, 150ms ease),
-              color var(--transition-fast, 150ms ease);
+  transition: background-color var(--transition-fast),
+              border-color var(--transition-fast),
+              color var(--transition-fast);
+}
+
+.rexa-home-page .rx-chip-btn.rx-chip-zero:not(.rx-chip-active) {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-text-muted);
+  border-style: dashed;
 }
 
 .rexa-home-page .rx-chip-btn:hover {
-  background-color: var(--color-blue-50, #EEF4F9);
-  border-color: var(--color-border-hover, #B3CDE0);
-  color: var(--color-navy-900, #00204E);
+  background-color: var(--color-blue-50);
+  border-color: var(--color-border-hover);
+  color: var(--color-navy-900);
 }
 
 .rexa-home-page .rx-chip-btn:focus-visible {
-  outline: 2px solid var(--color-blue-600, #02579A);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .rexa-home-page .rx-chip-btn.rx-chip-active {
-  background-color: var(--color-blue-100, #DCE8F1);
-  border-color: var(--color-blue-600, #02579A);
-  color: var(--color-navy-900, #00204E);
-  font-weight: var(--font-weight-semibold, 600);
+  background-color: var(--color-blue-100);
+  border-color: var(--color-blue-600);
+  border-style: solid;
+  color: var(--color-navy-900);
+  font-weight: var(--font-weight-semibold);
 }
 
 .rexa-home-page .rx-chip-label {
   line-height: 1;
+  white-space: nowrap;
 }
 
 .rexa-home-page .rx-chip-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 7px;
-  border-radius: var(--radius-full, 9999px);
-  background-color: var(--color-blue-50, #EEF4F9);
-  color: var(--color-text-muted, #7A8CA3);
-  font-size: var(--font-size-12, 12px);
-  font-weight: var(--font-weight-semibold, 600);
+  padding: 1px var(--space-8);
+  border-radius: var(--radius-full);
+  background-color: var(--color-blue-50);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
   line-height: 1.3;
-  transition: background-color var(--transition-fast, 150ms ease),
-              color var(--transition-fast, 150ms ease);
+  transition: background-color var(--transition-fast),
+              color var(--transition-fast);
+}
+
+.rexa-home-page .rx-chip-btn.rx-chip-zero:not(.rx-chip-active) .rx-chip-count {
+  background-color: var(--color-surface);
+  color: var(--color-text-muted);
 }
 
 .rexa-home-page .rx-chip-btn:hover .rx-chip-count {
-  background-color: var(--color-surface, #FFFFFF);
-  color: var(--color-navy-900, #00204E);
+  background-color: var(--color-surface);
+  color: var(--color-navy-900);
 }
 
 .rexa-home-page .rx-chip-btn.rx-chip-active .rx-chip-count {
-  background-color: var(--color-surface, #FFFFFF);
-  color: var(--color-blue-700, #034375);
+  background-color: var(--color-surface);
+  color: var(--color-blue-700);
 }
 
 .rexa-home-page .rx-sr-only {
@@ -219,187 +437,279 @@
 }
 
 /* ----------------------------------------------------------------------------
-   3. SECTIONS: AVAILABLE MODULES & COMING SOON
-   28px gap between sections; 12px gap from heading to grid.
+   3. SECTIONS: FULL-WIDTH COMPACT GRIDS
    ---------------------------------------------------------------------------- */
 .rexa-home-page .rx-home-sections {
   display: flex;
   flex-direction: column;
-  gap: var(--space-28, 28px);
+  gap: var(--space-28);
   width: 100%;
-}
-
-.rexa-home-page .rx-modules-section:last-child {
-  padding-bottom: var(--space-32, 32px);
 }
 
 .rexa-home-page .rx-modules-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-12, 12px);
+  gap: var(--space-12);
   width: 100%;
 }
 
+.rexa-home-page .rx-modules-section:last-child {
+  padding-bottom: var(--space-32);
+}
+
+.rexa-home-page .rx-section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+
 .rexa-home-page .rx-home-section-title {
-  font-size: var(--font-size-16, 16px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-navy-900, #00204E);
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
   margin: 0;
   display: flex;
   align-items: center;
-  gap: var(--space-6, 6px);
-  line-height: var(--line-height-tight, 1.25);
+  gap: var(--space-6);
+  line-height: var(--line-height-tight);
 }
 
 .rexa-home-page .rx-home-section-count {
-  color: var(--color-text-muted, #7A8CA3);
-  font-weight: var(--font-weight-medium, 500);
-  font-size: var(--font-size-14, 14px);
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-14);
 }
 
 .rexa-home-page .rx-modules-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: var(--space-20, 20px);
+  gap: var(--space-24);
+  width: 100%;
+  align-items: stretch;
+  justify-items: start;
+}
+
+.rexa-home-page .rx-coming-soon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-24);
+  width: 100%;
+  align-items: stretch;
 }
 
 /* ----------------------------------------------------------------------------
-   4. AVAILABLE MODULE CARD
-   White card, 3px blue-600 top accent, 48px tile (radius 12) blue-600 with white icon,
-   blue-600 category label, navy-900 title, description, 'Open operations' link with arrow.
-   Hover: lift 2px, stronger blue-tint shadow, tile darkens to navy-800.
+   4. AVAILABLE MODULE CARD (compact <= 360px, equal height, 2-line clamped desc)
    ---------------------------------------------------------------------------- */
 .rexa-home-page .rx-module-card.rx-card-available {
-  background-color: var(--color-surface, #FFFFFF);
-  border: 1px solid var(--color-border, #D9E2EC);
-  border-top: 3px solid var(--color-blue-600, #02579A);
-  border-radius: var(--radius-lg, 12px);
-  padding: var(--space-20, 20px);
+  width: 100%;
+  max-width: 22.5rem;
+  height: 100%;
+  appearance: none;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-top: 3px solid var(--color-blue-600);
+  border-radius: var(--radius-lg);
+  padding: var(--space-20);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-height: 190px;
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 32, 78, 0.05));
+  min-height: 11.75rem;
+  box-shadow: var(--shadow-sm);
   box-sizing: border-box;
   cursor: pointer;
   text-align: left;
-  transition: box-shadow var(--transition-fast, 150ms ease),
-              transform var(--transition-fast, 150ms ease),
-              border-color var(--transition-fast, 150ms ease);
+  font-family: inherit;
+  transition: box-shadow var(--transition-fast),
+              transform var(--transition-fast),
+              border-color var(--transition-fast);
 }
 
 .rexa-home-page .rx-module-card.rx-card-available:hover {
-  box-shadow: var(--shadow-card-hover, 0 8px 24px rgba(2, 87, 154, 0.12));
+  box-shadow: var(--shadow-dropdown);
   transform: translateY(-2px);
-  border-color: var(--color-border-hover, #B3CDE0);
-  border-top-color: var(--color-blue-600, #02579A);
+  border-color: var(--color-blue-600);
+  border-top-color: var(--color-blue-600);
 }
 
 .rexa-home-page .rx-module-card.rx-card-available:focus-visible {
-  outline: 2px solid var(--color-blue-600, #02579A);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  border-color: var(--color-blue-600);
+  box-shadow: var(--focus-ring-soft);
 }
 
 .rexa-home-page .rx-card-top-content {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .rexa-home-page .rx-card-top-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: var(--space-12, 12px);
+  gap: var(--space-8);
+  margin-bottom: var(--space-12);
 }
 
-/* 48px tile, radius 12, filled with blue-600, white icon */
 .rexa-home-page .rx-module-card.rx-card-available .rx-icon-badge {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-lg, 12px);
-  background-color: var(--color-blue-600, #02579A);
+  width: var(--space-48);
+  height: var(--space-48);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-blue-600);
   border: none;
-  color: var(--color-text-inverse, #FFFFFF);
+  color: var(--color-text-inverse);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: background-color var(--transition-fast, 150ms ease);
+  transition: background-color var(--transition-fast);
 }
 
-.rexa-home-page .rx-module-card.rx-card-available .rx-icon-badge svg {
-  stroke: var(--color-text-inverse, #FFFFFF);
-  color: var(--color-text-inverse, #FFFFFF);
+.rexa-home-page .rx-module-card.rx-card-available .rx-icon-badge .rx-icon-svg {
+  stroke: var(--color-text-inverse);
+  color: var(--color-text-inverse);
 }
 
-/* Hover: icon tile darkens to navy-800 */
 .rexa-home-page .rx-module-card.rx-card-available:hover .rx-icon-badge,
 .rexa-home-page .rx-module-card.rx-card-available:focus-visible .rx-icon-badge,
 .rexa-home-page .rx-module-card.rx-card-available:active .rx-icon-badge {
-  background-color: var(--color-navy-800, #05396B);
+  background-color: var(--color-navy-800);
 }
 
 .rexa-home-page .rx-module-card.rx-card-available .rx-module-group-tag {
-  font-size: var(--font-size-12, 12px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-blue-600, #02579A);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-blue-600);
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  margin-bottom: var(--space-4, 4px);
+  margin-bottom: var(--space-4);
 }
 
 .rexa-home-page .rx-module-card.rx-card-available .rx-module-title {
-  font-size: var(--font-size-18, 18px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-navy-900, #00204E);
-  margin: 0 0 var(--space-6, 6px) 0;
-  line-height: var(--line-height-tight, 1.25);
+  font-size: var(--font-size-18);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-navy-900);
+  margin: 0 0 var(--space-6) 0;
+  line-height: var(--line-height-tight);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rexa-home-page .rx-module-card.rx-card-available .rx-module-desc {
-  font-size: var(--font-size-13, 13px);
-  color: var(--color-text-secondary, #4A5F77);
-  line-height: var(--line-height-normal, 1.4);
+  font-size: var(--font-size-13);
+  color: var(--color-text-secondary);
+  line-height: var(--line-height-normal);
   margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rexa-home-page .rx-card-bottom-row {
-  margin-top: var(--space-16, 16px);
+  margin-top: var(--space-16);
   display: flex;
   align-items: center;
   justify-content: flex-start;
 }
 
 .rexa-home-page .rx-open-link {
-  font-size: var(--font-size-13, 13px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-blue-600, #02579A);
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-blue-600);
   display: inline-flex;
   align-items: center;
-  gap: var(--space-4, 4px);
-  transition: gap var(--transition-fast, 150ms ease);
+  gap: var(--space-4);
+  transition: gap var(--transition-fast);
 }
 
 .rexa-home-page .rx-module-card.rx-card-available:hover .rx-open-link {
-  gap: var(--space-8, 8px);
+  gap: var(--space-8);
+}
+
+/* Module Card Loading Skeleton & Empty State */
+.rexa-home-page .rx-card-skeleton {
+  width: 100%;
+  max-width: 22.5rem;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-20);
+  min-height: 11.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  box-sizing: border-box;
+}
+
+.rexa-home-page .rx-card-skeleton-icon {
+  width: var(--space-48);
+  height: var(--space-48);
+  border-radius: var(--radius-lg);
+}
+
+.rexa-home-page .rx-card-skeleton-tag {
+  width: 7rem;
+  height: var(--space-12);
+  border-radius: var(--radius-sm);
+}
+
+.rexa-home-page .rx-card-skeleton-title {
+  width: 11rem;
+  height: var(--space-20);
+  border-radius: var(--radius-sm);
+}
+
+.rexa-home-page .rx-card-skeleton-desc {
+  width: 100%;
+  height: var(--space-16);
+  border-radius: var(--radius-sm);
+}
+
+.rexa-home-page .rx-home-empty-state {
+  background-color: var(--color-surface);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-24) var(--space-20);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-12);
+  text-align: center;
+  min-height: 10rem;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.rexa-home-page .rx-home-empty-text {
+  margin: 0;
+  font-size: var(--font-size-14);
+  color: var(--color-text-secondary);
 }
 
 /* ----------------------------------------------------------------------------
    5. COMING SOON CARD
-   Smaller & quieter: 1px dashed border, blue-50/40 background, no shadow,
-   no hover lift, not clickable, muted text, 38px blue-50 icon tile, small pill.
-   Tighter card height (140px min-height).
    ---------------------------------------------------------------------------- */
 .rexa-home-page .rx-module-card.rx-card-coming-soon {
+  width: 100%;
+  height: 100%;
   cursor: default;
-  background-color: var(--color-coming-soon-bg, rgba(238, 244, 249, 0.4));
-  border: 1px dashed var(--color-border, #D9E2EC);
-  border-radius: var(--radius-lg, 12px);
-  padding: var(--space-16, 16px) var(--space-20, 20px);
+  background-color: var(--color-coming-soon-bg);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-14) var(--space-16);
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  min-height: 140px;
+  min-height: 7.25rem;
   box-shadow: none;
   transform: none;
   outline: none;
@@ -411,85 +721,195 @@
 .rexa-home-page .rx-module-card.rx-card-coming-soon:hover {
   box-shadow: none;
   transform: none;
-  border-color: var(--color-border, #D9E2EC);
+  border-color: var(--color-border);
+}
+
+.rexa-home-page .rx-module-card.rx-card-coming-soon .rx-card-top-row {
+  margin-bottom: var(--space-8);
 }
 
 .rexa-home-page .rx-module-card.rx-card-coming-soon .rx-icon-badge {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-md, 8px);
-  background-color: var(--color-blue-50, #EEF4F9);
-  border: 1px solid var(--color-blue-100, #DCE8F1);
-  color: var(--color-text-muted, #7A8CA3);
+  width: 2.125rem;
+  height: 2.125rem;
+  border-radius: var(--radius-md);
+  background-color: var(--color-blue-50);
+  border: 1px solid var(--color-blue-200);
+  color: var(--color-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.rexa-home-page .rx-module-card.rx-card-coming-soon .rx-icon-badge svg {
-  stroke: var(--color-text-muted, #7A8CA3);
-  color: var(--color-text-muted, #7A8CA3);
+.rexa-home-page .rx-module-card.rx-card-coming-soon .rx-icon-badge .rx-icon-svg {
+  stroke: var(--color-text-secondary);
+  color: var(--color-text-secondary);
 }
 
 .rexa-home-page .rx-coming-soon-badge {
-  font-size: var(--font-size-12, 12px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-text-muted, #7A8CA3);
-  background-color: var(--color-surface, #FFFFFF);
-  border: 1px solid var(--color-border, #D9E2EC);
-  border-radius: var(--radius-full, 9999px);
-  padding: 2px 8px;
-  line-height: var(--line-height-normal, 1.4);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-badge);
+  padding: var(--space-2) var(--space-8);
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .rexa-home-page .rx-module-card.rx-card-coming-soon .rx-module-group-tag {
-  font-size: var(--font-size-12, 12px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-text-muted, #7A8CA3);
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  margin-bottom: var(--space-4, 4px);
+  margin-bottom: var(--space-2);
 }
 
 .rexa-home-page .rx-module-card.rx-card-coming-soon .rx-module-title {
-  font-size: var(--font-size-16, 16px);
-  font-weight: var(--font-weight-semibold, 600);
-  color: var(--color-text-secondary, #4A5F77);
-  margin: 0 0 var(--space-4, 4px) 0;
-  line-height: var(--line-height-tight, 1.25);
+  font-size: var(--font-size-16);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  margin: 0 0 var(--space-4) 0;
+  line-height: var(--line-height-tight);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rexa-home-page .rx-module-card.rx-card-coming-soon .rx-module-desc {
-  font-size: var(--font-size-13, 13px);
-  color: var(--color-text-muted, #7A8CA3);
-  line-height: var(--line-height-normal, 1.4);
+  font-size: var(--font-size-13);
+  color: var(--color-text-secondary);
+  line-height: var(--line-height-normal);
   margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rexa-home-page .rx-module-card.rx-card-available,
+  .rexa-home-page .rx-module-card.rx-card-available:hover,
+  .rexa-home-page .rx-hero-activity-pill,
+  .rexa-home-page .rx-hero-activity-arrow,
+  .rexa-home-page .rx-hero-status-dot,
+  .rexa-home-page .rx-hero-status-dot.rx-dot-online,
+  .rexa-home-page .rx-hero-status-dot.rx-dot-checking,
+  .rexa-home-page .rx-hero-status-dot.rx-dot-offline,
+  .rexa-home-page .rx-hero-status-dot.rx-dot-amber,
+  .rexa-home-page .rx-hero-status-link,
+  .rexa-home-page .rx-open-link {
+    animation: none;
+    transition: none;
+    transform: none;
+    box-shadow: none;
+  }
 }
 
 /* ----------------------------------------------------------------------------
    6. RESPONSIVE
-   - Mobile: cards 1 column, hero stacks (pill under text) below 640px, no horizontal scroll
+   - Tablet (641px - 1024px): 2 columns, wrapping allowed in hero
+   - Mobile (<= 640px): 1 column, stacked hero (heading -> status line -> full-width button), chips scroll
    ---------------------------------------------------------------------------- */
-@media (max-width: 768px) {
+@media (min-width: 641px) and (max-width: 1024px) {
   .rexa-home-page {
-    padding: var(--space-16, 16px);
+    padding: var(--space-16);
   }
 
-  .rexa-home-page .rx-modules-grid {
-    grid-template-columns: 1fr;
+  .rexa-home-page .rx-hero-content {
+    flex-wrap: wrap;
+  }
+
+  .rexa-home-page .rx-modules-grid,
+  .rexa-home-page .rx-coming-soon-grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: var(--space-16);
+  }
+
+  .rexa-home-page .rx-module-card.rx-card-available,
+  .rexa-home-page .rx-card-skeleton {
+    max-width: 22.5rem;
   }
 }
 
 @media (max-width: 640px) {
+  .rexa-home-page {
+    padding: var(--space-12);
+    gap: var(--space-16);
+  }
+
   .rexa-home-page .rx-home-hero {
-    padding: var(--space-28, 28px) var(--space-20, 20px);
+    padding: var(--space-16);
+    min-height: 0;
   }
 
   .rexa-home-page .rx-hero-content {
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-12, 12px);
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: var(--space-12);
+  }
+
+  .rexa-home-page .rx-hero-text {
+    width: 100%;
+  }
+
+  .rexa-home-page .rx-hero-title {
+    font-size: var(--font-size-20);
+  }
+
+  .rexa-home-page .rx-hero-status-line {
+    flex-wrap: wrap;
+    row-gap: var(--space-4);
+  }
+
+  .rexa-home-page .rx-hero-status-break[data-active="true"] {
+    display: block;
+    flex-basis: 100%;
+    width: 0;
+    height: 0;
+  }
+
+  .rexa-home-page .rx-hero-activity-pill {
+    width: 100%;
+    min-height: var(--touch-target-min);
+    height: var(--touch-target-min);
+    align-self: stretch;
+  }
+
+  .rexa-home-page .rx-home-no-servers-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rexa-home-page .rx-no-servers-btn {
+    width: 100%;
+    min-height: var(--touch-target-min);
+  }
+
+  .rexa-home-page .rx-home-filter-strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rexa-home-page .rx-home-search-wrap {
+    width: 100%;
+  }
+
+  .rexa-home-page .rx-modules-grid,
+  .rexa-home-page .rx-coming-soon-grid {
+    grid-template-columns: 1fr !important;
+    gap: var(--space-16);
+  }
+
+  .rexa-home-page .rx-module-card.rx-card-available,
+  .rexa-home-page .rx-card-skeleton {
+    max-width: 100%;
+    width: 100%;
   }
 
   .rexa-home-page .rx-category-chips {
@@ -498,7 +918,7 @@
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     -ms-overflow-style: none;
-    padding-bottom: 4px;
+    padding-bottom: var(--space-4);
     width: 100%;
   }
 
@@ -508,5 +928,11 @@
 
   .rexa-home-page .rx-chip-btn {
     flex-shrink: 0;
+    min-height: var(--touch-target-min);
+    height: var(--touch-target-min);
+  }
+
+  .rexa-home-page .rx-coming-soon-toggle {
+    min-height: var(--touch-target-min);
   }
 }

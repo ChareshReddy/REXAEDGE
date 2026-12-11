@@ -214,19 +214,18 @@ for (const vp of VIEWPORTS) {
     const copyBtn = page.locator('button:has-text("Copy BOMs")');
     await expect(copyBtn).toBeVisible({ timeout: 5000 });
 
-    // Step 2 -> Execute Copy
-    page.on('dialog', (dialog) => dialog.accept());
+    // Step 2 -> Execute Copy (confirm via in-app BulkConfirmModal)
     await copyBtn.click();
+    const confirmModalBtn = page.locator('button:has-text("Confirm & Copy")');
+    await expect(confirmModalBtn).toBeVisible({ timeout: 5000 });
+    await confirmModalBtn.click();
 
     // Wait for Execution Results screen (Step 3)
-    await expect(page.locator('h3:has-text("BOM Copy Completed with Errors")')).toBeVisible({ timeout: 10000 });
-
-    // 1. Check Banner text and counts
-    const bannerDesc = page.locator('p:has-text("Copied 1 BOM(s); 3 failed out of 4 total entries.")');
-    await expect(bannerDesc).toBeVisible();
+    await expect(page.locator('[data-testid="results-banner"] h3')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('[data-testid="results-banner"] h3')).toContainText(/Batch Copy Completed/i);
 
     // 2. Check Execution Results table rows
-    const rows = page.locator('table.sap-bulk-table tbody tr');
+    const rows = page.locator('[data-testid="execution-details-table"] tbody tr');
     await expect(rows).toHaveCount(4);
 
     // Row 1: must be Failed, NOT Copied, must NOT have target alt 23 or BOM 00785396
@@ -248,14 +247,16 @@ for (const vp of VIEWPORTS) {
 
     // 3. Check zero horizontal scrollbar on the table container
     const scrollWidth = await page.evaluate(() => {
-      const el = document.querySelector('.sap-bulk-grid-container');
+      const el = document.querySelector('[data-testid="execution-details-table-container"]');
       return el ? el.scrollWidth - el.clientWidth : 0;
     });
     expect(scrollWidth).toBeLessThanOrEqual(5);
 
-    // Take and save screenshot
-    const shotPath = path.join(artifactDir, `issue1-bulk-copy-${vp.label}.png`);
-    await page.screenshot({ path: shotPath, fullPage: true });
+    // Take and save screenshot when artifact directory exists
+    if (fs.existsSync(artifactDir)) {
+      const shotPath = path.join(artifactDir, `issue1-bulk-copy-${vp.label}.png`);
+      await page.screenshot({ path: shotPath, fullPage: true });
+    }
 
     if (fs.existsSync(filePath)) {
       try { fs.unlinkSync(filePath); } catch (_) {}

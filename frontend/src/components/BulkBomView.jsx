@@ -33,6 +33,7 @@ import {
   getPlants
 } from '../services/api';
 import BulkUploadPanel from './BulkUploadPanel';
+import BulkConfirmModal from './BulkConfirmModal';
 import { SearchInput } from './ui/search-input';
 import { FormSection } from './ui/form-layout';
 import activityTracker from '../services/activityTracker';
@@ -149,6 +150,7 @@ export default function BulkBomView({
   const [validationReport, setValidationReport] = useState(initialValidationReport);
 
   // Execution phase state
+  const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [skipErrors] = useState(true);
   const [copyHierarchy] = useState(true);
@@ -450,6 +452,8 @@ export default function BulkBomView({
                     ...row,
                     targetAltBom: match.targetAltBom || row.targetAltBom,
                     sourceAltBom: match.sourceAltBom || row.sourceAltBom,
+                    sourceUsage: match.sourceUsage || row.sourceUsage,
+                    targetUsage: match.targetUsage || row.targetUsage,
                     status: match.status === 'SUCCESS' ? 'SUCCESS' : match.status === 'SKIPPED' ? 'SKIPPED' : match.status === 'NOT_PROCESSED' ? 'NOT_PROCESSED' : 'FAILED',
                     message: match.message,
                     problems: match.problems || match.rawErrors,
@@ -458,7 +462,12 @@ export default function BulkBomView({
                     totalBomsSimulated: match.totalBomsSimulated || match.totalBoms,
                     bomNumber: match.bomNumber || '',
                     totalLevels: match.totalLevels || 1,
-                    totalBoms: match.totalBoms || 1
+                    totalBoms: match.totalBoms || 1,
+                    ...(match.source ? { source: match.source } : {}),
+                    ...(match.target ? { target: match.target } : {}),
+                    ...(Array.isArray(match.hierarchy) ? { hierarchy: match.hierarchy } : {}),
+                    ...(match.variantCopy ? { variantCopy: match.variantCopy } : {}),
+                    ...(match.variantWarning ? { variantWarning: match.variantWarning } : {})
                   };
                 }
                 return row;
@@ -872,6 +881,18 @@ export default function BulkBomView({
     }
   };
 
+  const handleOpenConfirmCopy = () => {
+    const executableRows = parsedRows.filter((r) => {
+      const norm = normalizeBomStatus(r);
+      return norm === 'ready' || norm === 'skipped' || r.status === 'VALID' || r.status === 'WARNING';
+    });
+    if (executableRows.length === 0) {
+      toast.warning('No valid rows available to execute.', { title: 'Validation notice' });
+      return;
+    }
+    setIsConfirmModalOpen(true);
+  };
+
   const handleExecuteBatchCopy = async () => {
     const executableRows = parsedRows.filter((r) => {
       const norm = normalizeBomStatus(r);
@@ -882,16 +903,7 @@ export default function BulkBomView({
       return;
     }
 
-    const hasWarnings = parsedRows.some((r) => r.status === 'WARNING');
-    const warningNotice = hasWarnings
-      ? '\n\n⚠️ Note: Some rows have WARNINGS (target alternative may already exist and conflict).'
-      : '';
-
-    const confirmMsg = `Are you sure you want to copy ${executableRows.length} Bill of Materials in SAP?${warningNotice}\n\nOperation will copy ${executableRows.length} BOM(s) in SAP.`;
-    if (!window.confirm(confirmMsg)) {
-      return;
-    }
-
+    setIsConfirmModalOpen(false);
     setIsExecuting(true);
     setActiveStep(3);
     setExecutionReport(null);
@@ -920,7 +932,7 @@ export default function BulkBomView({
       }
     } catch (err) {
       console.error('Execution error:', err);
-      const errMsg = err.response?.data?.message || err.message || 'Execution failed.';
+      const errMsg = err.response?.data?.message || err.message || 'The operation could not be completed. Please try again.';
       setParseError(errMsg);
       if (err.response?.status === 413 || err.response?.data?.code === 'PAYLOAD_TOO_LARGE') {
         toast.error(errMsg, { title: 'Upload error' });
@@ -994,6 +1006,8 @@ export default function BulkBomView({
     [parsedRows, statusFilter, searchTerm]
   );
 
+  const isFormDirty = Boolean((file || parsedRows.length > 0) && !executionReport);
+
   return (
     <div className="fiori-launchpad-root">
       {/* Full-Width SAP Fiori Horizon Page Header */}
@@ -1004,6 +1018,7 @@ export default function BulkBomView({
         onBack={onBack}
         backTitle={isExecuting ? 'Operation in progress' : 'Back to Copy BOM'}
         isLocked={isExecuting}
+        hasUnsavedChanges={isFormDirty}
         systemKey={systemKey}
         breadcrumbs={getBreadcrumbTrail('bulk_bom', { onNavigateHome, onNavigateProducts, onNavigateBom, onBack }, { isLocked: isExecuting })}
       />
@@ -1081,10 +1096,10 @@ export default function BulkBomView({
                     style={{
                       padding: '12px 16px',
                       marginBottom: 16,
-                      borderRadius: 'var(--radius-md, 8px)',
-                      backgroundColor: 'var(--color-danger-bg, #FEF3F2)',
-                      border: '1px solid var(--color-danger-border, #FECDCA)',
-                      color: 'var(--color-danger, #B42318)',
+                      borderRadius: 'var(--radius-md)',
+                      backgroundColor: 'var(--color-danger-bg)',
+                      border: '1px solid var(--color-danger-border)',
+                      color: 'var(--color-danger)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -1092,7 +1107,7 @@ export default function BulkBomView({
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <AlertCircle size={18} style={{ flexShrink: 0, color: 'var(--color-danger, #B42318)' }} />
+                      <AlertCircle size={18} style={{ flexShrink: 0, color: 'var(--color-danger)' }} />
                       <span style={{ fontSize: '13px', fontWeight: 500 }}>
                         The job was interrupted. Please upload again.
                       </span>
@@ -1102,9 +1117,9 @@ export default function BulkBomView({
                       className="rx-btn rx-btn-secondary rx-btn-sm"
                       onClick={resetAll}
                       style={{
-                        height: 'var(--size-button-sm-height, 32px)',
+                        height: 'var(--size-button-sm-height)',
                         padding: '0 12px',
-                        borderRadius: 'var(--radius-md, 8px)'
+                        borderRadius: 'var(--radius-md)'
                       }}
                     >
                       Upload Again
@@ -1118,10 +1133,10 @@ export default function BulkBomView({
                     style={{
                       padding: '12px 16px',
                       marginBottom: 16,
-                      borderRadius: 'var(--radius-md, 8px)',
-                      backgroundColor: 'var(--color-danger-bg, #FEF3F2)',
-                      border: '1px solid var(--color-danger-border, #FECDCA)',
-                      color: 'var(--color-danger, #B42318)',
+                      borderRadius: 'var(--radius-md)',
+                      backgroundColor: 'var(--color-danger-bg)',
+                      border: '1px solid var(--color-danger-border)',
+                      color: 'var(--color-danger)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -1137,9 +1152,9 @@ export default function BulkBomView({
                       className="rx-btn rx-btn-secondary rx-btn-sm"
                       onClick={() => setJobError('')}
                       style={{
-                        height: 'var(--size-button-sm-height, 32px)',
+                        height: 'var(--size-button-sm-height)',
                         padding: '0 12px',
-                        borderRadius: 'var(--radius-md, 8px)'
+                        borderRadius: 'var(--radius-md)'
                       }}
                     >
                       Dismiss
@@ -1190,8 +1205,8 @@ export default function BulkBomView({
                       height: 'auto',
                       overflowX: 'auto',
                       overflowY: 'auto',
-                      border: '1px solid var(--color-border, #D9E2EC)',
-                      borderRadius: 'var(--radius-md, 8px)',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 'var(--radius-md)',
                       boxSizing: 'border-box'
                     }}
                   >
@@ -1201,7 +1216,7 @@ export default function BulkBomView({
                         <col style={{ width: '35%' }} />
                         <col style={{ width: '35%' }} />
                         <col style={{ width: '9%' }} />
-                        <col style={{ width: '16%', minWidth: 'var(--table-col-status-min-width, 140px)' }} />
+                        <col style={{ width: '16%', minWidth: 'var(--table-col-status-min-width)' }} />
                       </colgroup>
                       <thead style={{ position: "sticky", top: 0, zIndex: 10 }}>
                         <tr style={{ backgroundColor: 'var(--table-header-bg)' }}>
@@ -1209,13 +1224,13 @@ export default function BulkBomView({
                           <th style={{ width: '35%' }}>Source BOM</th>
                           <th style={{ width: '35%' }}>Target BOM</th>
                           <th style={{ width: '9%', textAlign: 'center' }}>Items</th>
-                          <th className="col-result" style={{ width: '16%', minWidth: 'var(--table-col-status-min-width, 140px)', textAlign: 'center' }}>Result</th>
+                          <th className="col-result" style={{ width: '16%', minWidth: 'var(--table-col-status-min-width)', textAlign: 'center' }}>Result</th>
                         </tr>
                       </thead>
                       <tbody>
                         {filteredRows.length === 0 ? (
                           <tr>
-                            <td colSpan={5} style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--color-text-secondary, #4A5F77)' }}>
+                            <td colSpan={5} style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--color-text-secondary)' }}>
                               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                                 <span style={{ fontSize: '13px', fontWeight: 500 }}>No rows match this filter.</span>
                                 <button
@@ -1228,7 +1243,7 @@ export default function BulkBomView({
                                     background: 'none',
                                     border: 'none',
                                     padding: 0,
-                                    color: 'var(--color-blue-600, #02579A)',
+                                    color: 'var(--color-blue-600)',
                                     textDecoration: 'underline',
                                     cursor: 'pointer',
                                     fontSize: '12px',
@@ -1304,7 +1319,7 @@ export default function BulkBomView({
                                     padding: '6px 8px',
                                     verticalAlign: 'middle',
                                     boxSizing: 'border-box',
-                                    minWidth: 'var(--table-col-status-min-width, 140px)',
+                                    minWidth: 'var(--table-col-status-min-width)',
                                     overflow: 'visible',
                                     textOverflow: 'clip',
                                     whiteSpace: 'nowrap'
@@ -1331,7 +1346,7 @@ export default function BulkBomView({
                   <div
                     className="bulk-preview-sticky-footer sap-card-action-row"
                     style={{
-                      borderTop: '1px solid var(--sap-border, #D9E2EC)',
+                      borderTop: '1px solid var(--sap-border)',
                       paddingTop: 16,
                       marginTop: 16,
                       display: 'flex',
@@ -1374,7 +1389,7 @@ export default function BulkBomView({
                         className="sap-button"
                         disabled={isExecuting || isValidating}
                         onClick={resetAll}
-                        style={{ height: 'var(--size-button-height, 40px)', padding: '0 18px', fontSize: 'var(--font-size-13, 13px)', borderRadius: 'var(--radius-md, 8px)' }}
+                        style={{ height: 'var(--size-button-height)', padding: '0 18px', fontSize: 'var(--font-size-13)', borderRadius: 'var(--radius-md)' }}
                       >
                         Clear & Upload Another
                       </button>
@@ -1385,13 +1400,13 @@ export default function BulkBomView({
                         onClick={handleValidateWithSap}
                         disabled={isValidating || isExecuting || parsedRows.length === 0}
                         style={{
-                          height: 'var(--size-button-height, 40px)',
+                          height: 'var(--size-button-height)',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 6,
                           padding: '0 20px',
-                          fontSize: 'var(--font-size-13, 13px)',
-                          borderRadius: 'var(--radius-md, 8px)'
+                          fontSize: 'var(--font-size-13)',
+                          borderRadius: 'var(--radius-md)'
                         }}
                       >
                         {isValidating ? (
@@ -1411,15 +1426,15 @@ export default function BulkBomView({
                         type="button"
                         className="sap-button primary execute-batch-copy-btn"
                         disabled={!validationReport || isExecuting || (validCount === 0 && warningCount === 0)}
-                        onClick={handleExecuteBatchCopy}
+                        onClick={handleOpenConfirmCopy}
                         style={{
-                          height: 'var(--size-button-height, 40px)',
+                          height: 'var(--size-button-height)',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 6,
                           padding: '0 24px',
-                          fontSize: 'var(--font-size-13, 13px)',
-                          borderRadius: 'var(--radius-md, 8px)',
+                          fontSize: 'var(--font-size-13)',
+                          borderRadius: 'var(--radius-md)',
                           fontWeight: 600
                         }}
                       >
@@ -1444,6 +1459,21 @@ export default function BulkBomView({
           </div>
         )}
       </BulkFlowContainer>
+
+      <BulkConfirmModal
+        isOpen={isConfirmModalOpen}
+        onClose={() => {
+          if (!isExecuting) setIsConfirmModalOpen(false);
+        }}
+        onConfirm={handleExecuteBatchCopy}
+        mode="copy"
+        fileName={file?.name || 'Bulk_BOM_Copy.xlsx'}
+        readyCount={validCount}
+        skippedCount={warningCount}
+        invalidCount={errorCount}
+        isExecuting={isExecuting}
+        jobProgress={jobProgress}
+      />
     </div>
   );
 }

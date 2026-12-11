@@ -1,5 +1,6 @@
 import assert from 'assert';
 import { Client } from 'open-rfc';
+import { ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import {
   openRfcClient,
   DEFAULT_RFC_CLIENT_OPTIONS,
@@ -7,6 +8,7 @@ import {
 } from '../services/sapRfcClient.js';
 
 async function runTests() {
+  ensureMockOwnedServer();
   console.log('\n================================================================');
   console.log('--- open-rfc Client Options & recursiveSerializerPolicy Test Suite ---');
   console.log('================================================================\n');
@@ -56,7 +58,7 @@ async function runTests() {
     }
 
     const testServer = {
-      ashost: '192.168.1.100',
+      ashost: '192.168.12.100',
       sysnr: '00',
       client: '100',
       sap_username: 'TEST_USER',

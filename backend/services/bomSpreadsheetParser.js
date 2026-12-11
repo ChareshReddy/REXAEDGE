@@ -1,5 +1,6 @@
 import XLSX from 'xlsx';
 import { BOM_FIELD_MAPPING } from '../config/bomFieldMapping.js';
+import { assignSequentialBomItemNumbers } from '../../shared/bomItemUtils.js';
 
 /**
  * Normalizes header string:
@@ -91,6 +92,11 @@ const HEADER_SYNONYMS = {
   engineering: 'engineering',
   engrel: 'engineering',
   sanko: 'engineering',
+
+  itemno: 'itemNo',
+  itemnumber: 'itemNo',
+  posnr: 'itemNo',
+  item: 'itemNo',
 
   changenoto: 'changeNo',
   changenumberto: 'changeNo',
@@ -294,6 +300,7 @@ export function parseBomSpreadsheet(bufferOrString) {
       baseQty: mapped.baseQty || '1',
       bomStatus: mapped.bomStatus ? String(mapped.bomStatus).padStart(2, '0') : '01',
       altText: mapped.altText || '',
+      itemNo: mapped.itemNo || '',
       itemCategory: mapped.itemCategory ? mapped.itemCategory.toUpperCase() : 'L',
       component: mapped.component || '',
       quantity: mapped.quantity || '1',
@@ -367,10 +374,21 @@ export function parseBomSpreadsheet(bufferOrString) {
       }
     });
 
-    // C. Validate component rows & auto-number items in sheet order
-    const components = rows.map((r, idx) => {
-      const itemNo = String((idx + 1) * 10).padStart(4, '0');
+    // C. Validate component rows & assign/validate item numbers (SAP max 9999)
+    const assignedItems = [];
+    const components = rows.map((r) => {
       const compErrors = [];
+      const itemAssign = assignSequentialBomItemNumbers({
+        existingItems: assignedItems,
+        newItems: [{ itemNo: r.itemNo }]
+      });
+      let itemNo = '';
+      if (!itemAssign.ok) {
+        compErrors.push(`Row ${r.rowNum}: ${itemAssign.error}`);
+      } else {
+        itemNo = itemAssign.items[0];
+        assignedItems.push({ itemNo });
+      }
 
       if (!r.component) {
         compErrors.push(`Row ${r.rowNum}: Missing Component material`);

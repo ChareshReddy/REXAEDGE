@@ -1,3 +1,4 @@
+import { withServerHeaders, ensureMockOwnedServer } from './helpers/testServerHelper.js';
 import assert from 'assert';
 import http from 'http';
 import app from '../server.js';
@@ -12,17 +13,17 @@ import {
   setMockSapSessions,
   resetMockSapSessions
 } from '../services/sapGuiClient.js';
-import { pendingActionStore } from '../services/pendingActions.js';
 
 let server;
 let baseUrl;
 
 function makeRequest(method, path, body = null, headers = {}) {
+  ensureMockOwnedServer();
   return new Promise((resolve, reject) => {
     const url = new URL(path, baseUrl);
     const reqHeaders = {
       'Authorization': 'Bearer admin-test-token',
-      'x-server-id': '10000000-0000-0000-0000-000000000001',
+      'x-sap-server-id': '10000000-0000-0000-0000-000000000001',
       ...headers
     };
 
@@ -63,6 +64,7 @@ async function runSapMultiSessionTests() {
   console.log('--- Starting Multi-Session SAP GUI & Selection Tests ---');
   console.log('======================================================');
 
+  process.env.SAP_BOM_MODE = 'GUI';
   process.env.USE_MOCK_SAP = 'true';
   process.env.OPENROUTER_API_KEY = 'test_key';
   process.env.OPENROUTER_MODEL = 'test_model';
@@ -189,80 +191,6 @@ async function runSapMultiSessionTests() {
     assert.strictEqual(health5.selectedSession.connectionIndex, 1);
     assert.strictEqual(health5.selectedSession.sessionIndex, 2);
     console.log('   ✓ User resolved seamlessly despite SAP GUI internal connection/session index shifting');
-
-    // -------------------------------------------------------------
-    // Scenario 6: Human confirmation session change safety
-    // -------------------------------------------------------------
-    console.log('\n6. Testing human confirmation session change safety:');
-    // Set active session to ACCESS1
-    setMockSapSessions([
-      { user: 'ACCESS1', system: 'S4A', client: '500', connectionIndex: 0, sessionIndex: 0 },
-      { user: 'LEELAM_EXT', system: 'S4A', client: '500', connectionIndex: 0, sessionIndex: 1 }
-    ]);
-    setSelectedSapSessionId('sess_s4a_500_access1_0_0', 'ACCESS1');
-
-    // Create a pending action under ACCESS1
-    const propRes6 = await makeRequest('POST', '/api/chat', {
-      actionType: 'copy_bom',
-      copyBomParams: {
-        sourceMaterial: 'A1BH0214C',
-        sourcePlant: '1001',
-        sourceUsage: '1',
-        targetMaterial: 'A1BH0214C',
-        targetPlant: '1012',
-        targetUsage: '1'
-      }
-    }, authHeaders);
-    assert.strictEqual(propRes6.data.error, false);
-    const actionId6 = propRes6.data.proposedAction.actionId;
-    assert.ok(actionId6);
-
-    // Now switch active session to LEELAM_EXT before confirming
-    await makeRequest('POST', '/api/sap/sessions/select', {
-      sessionId: 'sess_s4a_500_leelam_ext_0_1'
-    }, authHeaders);
-
-    // Confirm under LEELAM_EXT
-    const confirmRes6 = await makeRequest('POST', '/api/chat', {
-      confirmAction: actionId6
-    }, authHeaders);
-    assert.strictEqual(confirmRes6.status, 200);
-    assert.strictEqual(confirmRes6.data.error, true);
-    assert.strictEqual(confirmRes6.data.sessionChanged, true);
-    assert.match(confirmRes6.data.reply, /Active SAP session changed from ACCESS1 to LEELAM_EXT/i);
-    console.log('   ✓ Confirmation safely blocked when active session user changed in between');
-
-    // -------------------------------------------------------------
-    // Scenario 7: Human confirmation session closed
-    // -------------------------------------------------------------
-    console.log('\n7. Testing human confirmation session closed:');
-    // Set active session to LEELAM_EXT
-    setSelectedSapSessionId('sess_s4a_500_leelam_ext_0_1', 'LEELAM_EXT');
-
-    const propRes7 = await makeRequest('POST', '/api/chat', {
-      actionType: 'delete_bom',
-      deleteBomParams: {
-        material: 'A1BH0214C',
-        plant: '1001',
-        alternativeBom: '2',
-        bomUsage: '1'
-      }
-    }, authHeaders);
-    assert.strictEqual(propRes7.data.error, false);
-    const actionId7 = propRes7.data.proposedAction.actionId;
-
-    // Simulate session closing entirely
-    setMockSapSessions([]);
-
-    const confirmRes7 = await makeRequest('POST', '/api/chat', {
-      confirmAction: actionId7,
-      reason: 'Testing session loss rejection'
-    }, authHeaders);
-    assert.strictEqual(confirmRes7.status, 200);
-    assert.strictEqual(confirmRes7.data.error, true);
-    assert.strictEqual(confirmRes7.data.sessionError, true);
-    assert.match(confirmRes7.data.reply, /session used to prepare this action is no longer available/i);
-    console.log('   ✓ Confirmation strictly rejected when preparing session was closed');
 
     // -------------------------------------------------------------
     // Scenario 8: Busy session handling

@@ -107,31 +107,25 @@ test.describe('RexaEdge Automated Page Layout & Screenshot Suite', () => {
         expect(sidebarText).not.toContain('Purchase Orders');
         expect(sidebarText).not.toContain('Production Orders');
 
-        // Verify Hero band has greeting, connected server, and online status pill
-        await expect(page.locator('.rx-hero-title')).toContainText('Welcome back');
-        await expect(page.locator('.rx-hero-subtitle')).toContainText('Connected to');
-        await expect(page.locator('.rx-hero-status-pill')).toBeVisible();
+        // Verify header has greeting and the connected server card
+        await expect(page.locator('.rx-home-title')).toContainText('Welcome back');
+        await expect(page.locator('.rx-home-server-card')).toContainText('Connected');
 
-        // Verify live search box is absent and category chips are visible
+        // Home lists modules only: no search box, no filter chips, no BOM operations
         await expect(page.locator('.rx-search-box')).toHaveCount(0);
-        await expect(page.locator('.rx-category-chips')).toBeVisible();
+        await expect(page.locator('.rx-category-chips')).toHaveCount(0);
+        await expect(page.locator('.rexa-home-page')).not.toContainText('Change BOM');
 
-        // Verify coming-soon cards have no visible pill, but have accessible label and no open link
-        const comingSoonCards = page.locator('.rx-card-coming-soon');
+        // Coming-soon modules sit in their own section and cannot be opened
+        const comingSoonCards = page.locator('.rx-home-soon-card');
         const count = await comingSoonCards.count();
         expect(count).toBeGreaterThan(0);
-        for (let i = 0; i < count; i++) {
-          const card = comingSoonCards.nth(i);
-          await expect(card.locator('.rx-coming-soon-badge')).toHaveCount(0);
-          await expect(card.locator('.rx-sr-only')).toHaveText('Coming soon');
-          await expect(card).not.toContainText('In development');
-          await expect(card.locator('.rx-open-link')).toHaveCount(0);
-        }
+        await expect(page.locator('.rx-home-soon-grid button')).toHaveCount(0);
 
-        // Verify available BOM card has "Open operations" link
-        const bomCard = page.locator('.rx-card-available');
+        // Available BOM module card opens the module
+        const bomCard = page.locator('button.rx-home-module-card');
         await expect(bomCard).toContainText('Bill of Materials');
-        await expect(bomCard.locator('.rx-open-link')).toContainText('Open operations');
+        await expect(bomCard.locator('.rx-home-module-foot')).toContainText('Open module');
       }
 
       // 7. Dedicated BOM Hub Page Verification

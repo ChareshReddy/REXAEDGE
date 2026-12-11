@@ -273,10 +273,10 @@ test.describe('Create BOM Single, Layout, Sidebar and Ex. Refinements Suite', ()
     });
 
     await page.goto('/home', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.rx-home-hero', { state: 'visible', timeout: 8000 });
+    await page.waitForSelector('.rx-home-header', { state: 'visible', timeout: 8000 });
 
     // ITEM 11: Capitalized greeting "Welcome back, Admin"
-    const welcomeTitle = page.locator('.rx-welcome-title');
+    const welcomeTitle = page.locator('.rx-home-title');
     await expect(welcomeTitle).toBeVisible();
     await expect(welcomeTitle).toContainText('Welcome back, Admin');
 

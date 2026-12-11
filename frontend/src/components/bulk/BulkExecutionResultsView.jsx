@@ -15,6 +15,8 @@ import {
   normalizeExecutionStatus,
   renderMessageContent
 } from '../BulkBomShared';
+import { sortVariantRows, sortCreatedBomsList } from '@shared/bomItemUtils.js';
+import '../CopyResultSections.css';
 
 /**
  * Shared Step 3 (Results Page) Component for Bulk Create BOM and Bulk Copy BOM.
@@ -81,28 +83,28 @@ export function BulkExecutionResultsView({
     displayRows.reduce((acc, r) => acc + (r?.componentsCount || r?.componentCount || 0), 0);
 
   // Banner configuration
-  let bannerBg = 'var(--color-success-bg, #ECFDF3)';
-  let bannerBorder = 'var(--color-success-border, #A6F4C5)';
-  let bannerColor = 'var(--color-success, #15803D)';
+  let bannerBg = 'var(--color-success-bg)';
+  let bannerBorder = 'var(--color-success-border)';
+  let bannerColor = 'var(--color-success)';
   let bannerTitle = mode === 'copy' ? 'Batch Copy Completed Successfully' : 'Batch Creation Completed Successfully';
   let bannerSummary = mode === 'copy'
     ? `Successfully copied ${successCount} BOM(s) across ${totalEntries} total entries.`
     : `Created ${successCount} BOM(s) and ${totalComponents} component(s) across ${totalEntries} total entries.`;
-  let bannerIcon = <CheckCircle2 size={24} style={{ color: 'var(--color-success, #15803D)', flexShrink: 0 }} />;
+  let bannerIcon = <CheckCircle2 size={24} style={{ color: 'var(--color-success)', flexShrink: 0 }} />;
 
   if (failedCount > 0) {
     if (successCount === 0) {
       // Red failure banner
-      bannerBg = 'var(--color-danger-bg, #FEF3F2)';
-      bannerBorder = 'var(--color-danger-border, #FECDCA)';
-      bannerColor = 'var(--color-danger, #B42318)';
-      bannerIcon = <AlertCircle size={24} style={{ color: 'var(--color-danger, #B42318)', flexShrink: 0 }} />;
+      bannerBg = 'var(--color-danger-bg)';
+      bannerBorder = 'var(--color-danger-border)';
+      bannerColor = 'var(--color-danger)';
+      bannerIcon = <AlertCircle size={24} style={{ color: 'var(--color-danger)', flexShrink: 0 }} />;
     } else {
       // Amber partial banner
-      bannerBg = 'var(--color-warning-bg, #FFFBEB)';
-      bannerBorder = 'var(--color-warning-border, #FDE68A)';
-      bannerColor = 'var(--color-warning, #D97706)';
-      bannerIcon = <AlertTriangle size={24} style={{ color: 'var(--color-warning, #D97706)', flexShrink: 0 }} />;
+      bannerBg = 'var(--color-warning-bg)';
+      bannerBorder = 'var(--color-warning-border)';
+      bannerColor = 'var(--color-warning)';
+      bannerIcon = <AlertTriangle size={24} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />;
     }
     bannerTitle = mode === 'copy' ? 'Batch Copy Completed with Issues' : 'Batch Creation Completed with Issues';
     bannerSummary = mode === 'copy'
@@ -110,14 +112,14 @@ export function BulkExecutionResultsView({
       : `Created ${successCount} BOM(s); ${failedCount} failed${skippedCount > 0 ? `, ${skippedCount} skipped` : ''} out of ${totalEntries} total entries.`;
   } else if (skippedCount > 0) {
     // Blue info / skipped banner
-    bannerBg = 'var(--color-info-bg, #EEF4F9)';
-    bannerBorder = 'var(--color-info-border, #B3CDE0)';
-    bannerColor = 'var(--color-blue-600, #02579A)';
+    bannerBg = 'var(--color-info-bg)';
+    bannerBorder = 'var(--color-info-border)';
+    bannerColor = 'var(--color-blue-600)';
     bannerTitle = mode === 'copy' ? 'Batch Copy Completed with Skipped Rows' : 'Batch Creation Completed with Skipped Rows';
     bannerSummary = mode === 'copy'
       ? `Copied ${successCount} BOM(s); ${skippedCount} were skipped out of ${totalEntries} total entries.`
       : `Created ${successCount} BOM(s); ${skippedCount} were skipped out of ${totalEntries} total entries.`;
-    bannerIcon = <Info size={24} style={{ color: 'var(--color-blue-600, #02579A)', flexShrink: 0 }} />;
+    bannerIcon = <Info size={24} style={{ color: 'var(--color-blue-600)', flexShrink: 0 }} />;
   }
 
   const renderMessageCell = (row, rowKey, normStatus) => {
@@ -139,15 +141,15 @@ export function BulkExecutionResultsView({
                 alignItems: 'flex-start',
                 gap: 6,
                 padding: '3px 8px',
-                borderRadius: 'var(--radius-sm, 6px)',
-                borderLeft: severity === 'error' ? '3px solid var(--color-danger, #B42318)' : 'none',
+                borderRadius: 'var(--radius-sm)',
+                borderLeft: severity === 'error' ? '3px solid var(--color-danger)' : 'none',
                 backgroundColor:
                   severity === 'error'
-                    ? 'var(--color-danger-bg, #FEF3F2)'
+                    ? 'var(--color-danger-bg)'
                     : severity === 'warning'
-                    ? 'var(--color-warning-bg, #FFFBEB)'
+                    ? 'var(--color-warning-bg)'
                     : severity === 'skipped'
-                    ? 'var(--color-blue-50, #EEF4F9)'
+                    ? 'var(--color-blue-50)'
                     : 'transparent',
                 fontFamily: 'var(--font-sans)',
                 fontSize: 12,
@@ -156,15 +158,15 @@ export function BulkExecutionResultsView({
             >
               <span style={{ flexShrink: 0, marginTop: 2, display: 'inline-flex' }}>
                 {severity === 'error' ? (
-                  <AlertCircle size={13} style={{ color: 'var(--color-danger, #B42318)' }} />
+                  <AlertCircle size={13} style={{ color: 'var(--color-danger)' }} />
                 ) : severity === 'warning' ? (
-                  <AlertTriangle size={13} style={{ color: 'var(--color-warning, #D97706)' }} />
+                  <AlertTriangle size={13} style={{ color: 'var(--color-warning)' }} />
                 ) : severity === 'skipped' ? (
-                  <MinusCircle size={13} style={{ color: 'var(--color-blue-700, #034375)' }} />
+                  <MinusCircle size={13} style={{ color: 'var(--color-blue-700)' }} />
                 ) : normStatus === 'CREATED' || normStatus === 'COPIED' || normStatus === 'SUCCESS' ? (
-                  <CheckCircle2 size={13} style={{ color: 'var(--color-success, #15803D)' }} />
+                  <CheckCircle2 size={13} style={{ color: 'var(--color-success)' }} />
                 ) : (
-                  <Info size={13} style={{ color: 'var(--color-text-muted, #7A8CA3)' }} />
+                  <Info size={13} style={{ color: 'var(--color-text-muted)' }} />
                 )}
               </span>
               <span
@@ -176,12 +178,12 @@ export function BulkExecutionResultsView({
                   fontFamily: 'var(--font-sans)',
                   color:
                     severity === 'error'
-                      ? 'var(--color-danger, #B42318)'
+                      ? 'var(--color-danger)'
                       : severity === 'warning'
-                      ? 'var(--color-text, #0F2742)'
+                      ? 'var(--color-text)'
                       : severity === 'skipped'
-                      ? 'var(--color-blue-700, #034375)'
-                      : 'var(--color-text-secondary, #4A5F77)'
+                      ? 'var(--color-blue-700)'
+                      : 'var(--color-text-secondary)'
                 }}
               >
                 {renderMsgContent(m.text)}
@@ -200,7 +202,7 @@ export function BulkExecutionResultsView({
               marginTop: 2,
               fontSize: 11,
               fontWeight: 600,
-              color: 'var(--color-primary, var(--sap-brand, #02579A))',
+              color: 'var(--color-primary, var(--color-blue-600, var(--color-blue-600)))',
               background: 'none',
               border: 'none',
               padding: 0,
@@ -219,12 +221,279 @@ export function BulkExecutionResultsView({
               display: 'inline-block',
               marginTop: 4,
               fontSize: 11,
-              fontFamily: 'var(--font-mono, monospace)',
-              color: 'var(--color-blue-700, #034375)'
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--color-blue-700)'
             }}
           >
             SAP BOM: {row.bomNumber}
           </span>
+        )}
+
+        {mode === 'copy' && (() => {
+          const fmtUpperMat = (v) => String(v || '').trim().toUpperCase();
+          const fmtAlt2 = (v) => {
+            const s = String(v || '').trim();
+            if (!s) return '01';
+            return /^\d+$/.test(s) ? s.padStart(2, '0') : s.toUpperCase();
+          };
+          const srcMat = fmtUpperMat(row.source?.material || row.sourceMaterial || row.input?.sourceMaterial || '');
+          const srcPlt = fmtUpperMat(row.source?.plant || row.sourcePlant || row.input?.sourcePlant || '');
+          const srcUse = String(row.source?.usage || row.sourceUsage || row.input?.sourceUsage || row.targetUsage || '1').trim();
+          const srcAlt = fmtAlt2(row.source?.alternative || row.sourceAltBom || row.input?.sourceAltBom || '01');
+
+          const tgtMat = fmtUpperMat(row.target?.material || row.targetMaterial || row.input?.targetMaterial || srcMat);
+          const tgtPlt = fmtUpperMat(row.target?.plant || row.targetPlant || row.input?.targetPlant || '');
+          const tgtUse = String(row.target?.usage || row.targetUsage || row.input?.targetUsage || srcUse || '1').trim();
+          const tgtAlt = fmtAlt2(row.target?.alternative || row.targetAltBom || row.input?.targetAltBom || '01');
+
+          const rawHier = Array.isArray(row.hierarchy) ? row.hierarchy : [];
+          const seen = new Set();
+          const createdBoms = [];
+          for (const h of rawHier) {
+            const st = String(h.status || '').toUpperCase();
+            if (st === 'REUSED' || st === 'FAILED' || st === 'VERIFICATION_FAILED') continue;
+            const mat = fmtUpperMat(h.material || tgtMat);
+            const plt = fmtUpperMat(h.plant || tgtPlt);
+            const usg = String(h.usage || h.bomUsage || tgtUse || '1').trim();
+            const alt = fmtAlt2(h.alternative || (h.level === 0 ? tgtAlt : '01'));
+            const lvl = Number.isFinite(Number(h.level)) ? Number(h.level) : 0;
+            const k = `${lvl}|${mat}|${plt}|${usg}|${alt}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            createdBoms.push({
+              level: lvl,
+              material: mat,
+              plant: plt,
+              usage: usg,
+              alternative: alt,
+              components: h.componentCount ?? (Array.isArray(h.components) ? h.components.length : null)
+            });
+          }
+          if (createdBoms.length === 0 && (normStatus === 'COPIED' || normStatus === 'SUCCESS') && tgtMat) {
+            createdBoms.push({
+              level: 0,
+              material: tgtMat,
+              plant: tgtPlt,
+              usage: tgtUse,
+              alternative: tgtAlt,
+              components: row.componentCount ?? row.componentsCount ?? row.sourceComponentCount ?? null
+            });
+          }
+          const sortedCreatedBoms = sortCreatedBomsList(createdBoms);
+
+          return (
+            <>
+              {srcMat && tgtMat && (
+                <div className="rx-bulk-copy-route" data-testid="bulk-copy-route">
+                  <div className="rx-bulk-copy-route-line">
+                    <span>Source:</span>
+                    <span className="rx-bulk-copy-route-mat">{srcMat}</span>
+                    <span>Plant {srcPlt} · Use {srcUse} · Alt {srcAlt}</span>
+                  </div>
+                  <div className="rx-bulk-copy-route-line">
+                    <span>Target:</span>
+                    <span className="rx-bulk-copy-route-mat">{tgtMat}</span>
+                    <span>Plant {tgtPlt} · Use {tgtUse} · Alt {tgtAlt}</span>
+                  </div>
+                </div>
+              )}
+
+              {sortedCreatedBoms.length > 0 && (
+                <div className="rx-bulk-boms-wrap" data-testid="bulk-boms-created-section">
+                  <div className="rx-copy-boms-header">
+                    <strong>BOMs created</strong>
+                    <span className="sap-badge sap-badge-secondary">{sortedCreatedBoms.length}</span>
+                  </div>
+                  <div className="rx-bulk-boms-scroll" tabIndex={0}>
+                    <table className="rx-copy-boms-table" data-testid="bulk-boms-created-table">
+                      <thead>
+                        <tr>
+                          <th className="rx-col-num">Level</th>
+                          <th>Material</th>
+                          <th>Plant</th>
+                          <th>Usage</th>
+                          <th>Alternative</th>
+                          <th className="rx-col-num">Components</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedCreatedBoms.map((b, bIdx) => (
+                          <tr key={`${b.level}-${b.material}-${b.alternative}-${bIdx}`}>
+                            <td className="rx-col-num rx-mono-cell">{b.level}</td>
+                            <td className="rx-mono-cell">{b.material}</td>
+                            <td className="rx-mono-cell">{b.plant}</td>
+                            <td className="rx-mono-cell">{b.usage}</td>
+                            <td className="rx-mono-cell">{b.alternative}</td>
+                            <td className="rx-col-num rx-mono-cell">{b.components ?? '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {row.variantCopy && (() => {
+          const fmtUpperMat = (v) => String(v || '').trim().toUpperCase();
+          const fmtAlt2 = (v) => {
+            const s = String(v || '').trim();
+            if (!s) return '01';
+            return /^\d+$/.test(s) ? s.padStart(2, '0') : s.toUpperCase();
+          };
+          const fallbackMat = fmtUpperMat(row.target?.material || row.targetMaterial || '');
+          const fallbackAlt = fmtAlt2(row.target?.alternative || row.targetAltBom || '01');
+          const copiedItems = row.variantCopy.copiedItems || [];
+          const failedItems = row.variantCopy.failedItems || [];
+          const skippedItems = row.variantCopy.skippedItems || [];
+          const hasItems = copiedItems.length > 0 || failedItems.length > 0 || skippedItems.length > 0;
+
+          const sortedVariantRows = sortVariantRows([
+            ...copiedItems.map((c) => ({
+              status: 'Copied',
+              bomMat: fmtUpperMat(c.material || fallbackMat),
+              bomAlt: fmtAlt2(c.alternative || fallbackAlt),
+              item: String(c.item || '').trim(),
+              component: fmtUpperMat(c.component),
+              details: `${c.count} row${c.count === 1 ? '' : 's'}`,
+              variantCode: ''
+            })),
+            ...failedItems.map((f) => ({
+              status: 'Failed',
+              bomMat: fmtUpperMat(f.material || fallbackMat),
+              bomAlt: fmtAlt2(f.alternative || fallbackAlt),
+              item: String(f.item || '').trim(),
+              component: fmtUpperMat(f.component),
+              details: f.reason,
+              variantCode: f.variantCode || ''
+            })),
+            ...skippedItems.map((s) => ({
+              status: 'Skipped',
+              bomMat: fmtUpperMat(s.material || fallbackMat),
+              bomAlt: fmtAlt2(s.alternative || fallbackAlt),
+              item: String(s.item || '').trim(),
+              component: fmtUpperMat(s.component),
+              details: s.reason,
+              variantCode: ''
+            }))
+          ]);
+
+          return (
+            <div
+              className="rx-bulk-variant-section"
+              data-testid="bulk-variant-section"
+              style={{
+                marginTop: 6,
+                fontSize: 11,
+                padding: '6px 8px',
+                borderRadius: 'var(--radius-sm, 4px)',
+                background: 'var(--color-bg-subtle, #f8fafc)',
+                border: '1px solid var(--color-border)'
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <strong style={{ color: 'var(--color-navy-900, #0f172a)' }}>Variant data:</strong>
+                {row.variantCopy.status === 'unsupported' || row.variantCopy.unsupported ? (
+                  <span style={{ color: 'var(--color-text-secondary)' }}>Server lacks required variant RFC functions.</span>
+                ) : row.variantCopy.status === 'no_source_variants' || !hasItems ? (
+                  <span style={{ color: 'var(--color-text-secondary)' }}>No variant rows in source BOM.</span>
+                ) : (
+                  <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="sap-badge sap-badge-success" style={{ fontSize: 10, padding: '1px 5px' }}>
+                      {copiedItems.length} copied ({row.variantCopy.totalRowsCopied || 0} rows)
+                    </span>
+                    {failedItems.length > 0 && (
+                      <span className="sap-badge sap-badge-danger" style={{ fontSize: 10, padding: '1px 5px', backgroundColor: 'var(--color-danger-bg, #fef2f2)', color: 'var(--color-danger, #dc2626)', border: '1px solid var(--color-danger-border, #fecaca)' }}>
+                        {failedItems.length} failed
+                      </span>
+                    )}
+                    {skippedItems.length > 0 && (
+                      <span className="sap-badge sap-badge-secondary" style={{ fontSize: 10, padding: '1px 5px' }}>
+                        {skippedItems.length} skipped
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
+
+              {hasItems && (
+                <div
+                  className="sap-variant-table-wrap"
+                  data-testid="bulk-variant-table-wrap"
+                  style={{
+                    maxHeight: 200,
+                    overflowY: 'auto',
+                    overflowX: 'auto',
+                    marginTop: 6,
+                    borderRadius: 'var(--radius-sm, 4px)',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-surface, #ffffff)'
+                  }}
+                >
+                  <table className="sap-table rx-copy-variant-table">
+                    <thead>
+                      <tr>
+                        <th className="rx-col-bom">BOM</th>
+                        <th className="rx-col-item">Item</th>
+                        <th className="rx-col-comp">Component</th>
+                        <th className="rx-col-status">Status</th>
+                        <th className="rx-col-details">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedVariantRows.map((vr, i) => (
+                        <tr key={`${vr.status}-${vr.bomMat}-${vr.bomAlt}-${vr.item}-${i}`}>
+                          <td className="rx-mono-cell">
+                            {vr.bomMat} / {vr.bomAlt}
+                          </td>
+                          <td className="rx-mono-cell">{vr.item}</td>
+                          <td className="rx-mono-cell">{vr.component}</td>
+                          <td>
+                            <span
+                              className={
+                                vr.status === 'Copied'
+                                  ? 'rx-variant-status-saved'
+                                  : vr.status === 'Failed'
+                                    ? 'rx-variant-status-failed'
+                                    : 'rx-variant-status-skipped'
+                              }
+                            >
+                              {vr.status}
+                            </span>
+                          </td>
+                          <td
+                            className={
+                              vr.status === 'Failed'
+                                ? 'rx-variant-details-cell rx-variant-details-error'
+                                : 'rx-variant-details-cell'
+                            }
+                            style={{
+                              color: vr.status === 'Failed' ? 'var(--color-danger)' : 'var(--color-text-secondary)',
+                              wordBreak: 'break-word',
+                              overflowWrap: 'anywhere',
+                              whiteSpace: 'normal'
+                            }}
+                          >
+                            {vr.details}
+                            {vr.variantCode && !vr.details?.includes(vr.variantCode) && (
+                              <span className="rx-variant-detail-sub">Variant: {vr.variantCode}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+        {!row.variantCopy && row.variantWarning && (
+          <div style={{ marginTop: 4, fontSize: 11, color: 'var(--color-warning-text, #92400e)' }}>
+            Variant data: {row.variantWarning.message}
+          </div>
         )}
       </div>
     );
@@ -238,8 +507,8 @@ export function BulkExecutionResultsView({
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        gap: 'var(--space-24, 24px)',
-        paddingBottom: 'var(--space-24, 24px)'
+        gap: 'var(--space-24)',
+        paddingBottom: 'var(--space-24)'
       }}
     >
       {/* 1. Result Banner */}
@@ -251,7 +520,7 @@ export function BulkExecutionResultsView({
           alignItems: 'center',
           gap: 12,
           padding: '16px 20px',
-          borderRadius: 'var(--radius-lg, 12px)',
+          borderRadius: 'var(--radius-lg)',
           background: bannerBg,
           border: `1px solid ${bannerBorder}`,
           color: bannerColor,
@@ -261,7 +530,7 @@ export function BulkExecutionResultsView({
         {bannerIcon}
         <div>
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'inherit' }}>{bannerTitle}</h3>
-          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--color-text, #0F2742)' }}>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--color-text)' }}>
             {bannerSummary}
           </p>
         </div>
@@ -274,41 +543,41 @@ export function BulkExecutionResultsView({
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-          gap: 'var(--space-16, 16px)'
+          gap: 'var(--space-16)'
         }}
       >
         <div className="sap-card rx-stat-card" data-testid="stat-card-success" style={{ padding: 16, textAlign: 'center' }}>
-          <div style={{ fontSize: 12, color: 'var(--sap-text-muted, #7A8CA3)', marginBottom: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--sap-text-muted)', marginBottom: 4 }}>
             {mode === 'copy' ? 'Copied' : 'BOMs Created'}
           </div>
-          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--sap-success, #15803D)' }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--sap-success)' }}>
             {successCount}
           </div>
         </div>
 
         <div className="sap-card rx-stat-card" data-testid="stat-card-components" style={{ padding: 16, textAlign: 'center' }}>
-          <div style={{ fontSize: 12, color: 'var(--sap-text-muted, #7A8CA3)', marginBottom: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--sap-text-muted)', marginBottom: 4 }}>
             Total Components
           </div>
-          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-blue-600, #02579A)' }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-blue-600)' }}>
             {totalComponents}
           </div>
         </div>
 
         <div className="sap-card rx-stat-card" data-testid="stat-card-skipped" style={{ padding: 16, textAlign: 'center' }}>
-          <div style={{ fontSize: 12, color: 'var(--sap-text-muted, #7A8CA3)', marginBottom: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--sap-text-muted)', marginBottom: 4 }}>
             Skipped
           </div>
-          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-text-secondary, #4A5F77)' }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-text-secondary)' }}>
             {skippedCount}
           </div>
         </div>
 
         <div className="sap-card rx-stat-card" data-testid="stat-card-failed" style={{ padding: 16, textAlign: 'center' }}>
-          <div style={{ fontSize: 12, color: 'var(--sap-text-muted, #7A8CA3)', marginBottom: 4 }}>
+          <div style={{ fontSize: 12, color: 'var(--sap-text-muted)', marginBottom: 4 }}>
             Failed
           </div>
-          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-danger, #B42318)' }}>
+          <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--color-danger)' }}>
             {failedCount}
           </div>
         </div>
@@ -333,10 +602,10 @@ export function BulkExecutionResultsView({
                   fontWeight: 500,
                   height: 32,
                   padding: '0 12px',
-                  backgroundColor: '#FFFFFF',
-                  color: 'var(--color-navy-900, #00204E)',
-                  border: '1px solid var(--color-blue-400, #6699B8)',
-                  borderRadius: 'var(--radius-sm, 4px)',
+                  backgroundColor: 'var(--color-surface)',
+                  color: 'var(--color-navy-900)',
+                  border: '1px solid var(--color-blue-400)',
+                  borderRadius: 'var(--radius-sm)',
                   boxShadow: 'none'
                 }}
               >
@@ -357,10 +626,10 @@ export function BulkExecutionResultsView({
                   fontWeight: 500,
                   height: 32,
                   padding: '0 12px',
-                  backgroundColor: '#FFFFFF',
-                  color: 'var(--color-navy-900, #00204E)',
-                  border: '1px solid var(--color-blue-400, #6699B8)',
-                  borderRadius: 'var(--radius-sm, 4px)',
+                  backgroundColor: 'var(--color-surface)',
+                  color: 'var(--color-navy-900)',
+                  border: '1px solid var(--color-blue-400)',
+                  borderRadius: 'var(--radius-sm)',
                   boxShadow: 'none'
                 }}
               >
@@ -373,9 +642,8 @@ export function BulkExecutionResultsView({
         className="rx-results-card !mb-0"
       >
         <div
-          className="sap-table-container fiori-table-wrapper"
+          className="sap-table-container fiori-table-wrapper rx-bulk-exec-scroll"
           data-testid="execution-details-table-container"
-          style={{ maxHeight: 420, overflowX: 'hidden', width: '100%' }}
         >
           <table
             className="sap-table"
@@ -389,7 +657,7 @@ export function BulkExecutionResultsView({
                   <col style={{ width: 220 }} />
                   <col style={{ width: 220 }} />
                   <col style={{ width: 65 }} />
-                  <col style={{ width: 'var(--table-col-status-min-width, 140px)', minWidth: 140 }} />
+                  <col style={{ width: 'var(--table-col-status-min-width)', minWidth: 140 }} />
                   <col style={{ width: 'auto' }} />
                 </colgroup>
                 <thead>
@@ -398,7 +666,7 @@ export function BulkExecutionResultsView({
                     <th style={{ width: 220 }}>Source BOM</th>
                     <th style={{ width: 220 }}>Target BOM</th>
                     <th style={{ width: 65, textAlign: 'center' }}>Items</th>
-                    <th className="col-status" style={{ width: 'var(--table-col-status-min-width, 140px)', minWidth: 140, textAlign: 'center' }}>Status</th>
+                    <th className="col-status" style={{ width: 'var(--table-col-status-min-width)', minWidth: 140, textAlign: 'center' }}>Status</th>
                     <th style={{ width: 'auto' }}>Message / Details</th>
                   </tr>
                 </thead>
@@ -409,22 +677,22 @@ export function BulkExecutionResultsView({
 
                     return (
                       <tr key={rowKey} data-testid={`execution-row-${idx}`}>
-                        <td style={{ textAlign: 'center', color: 'var(--sap-text-muted, #7A8CA3)', verticalAlign: 'top', paddingTop: 10, fontWeight: 600, fontSize: 11 }}>
+                        <td style={{ textAlign: 'center', color: 'var(--sap-text-muted)', verticalAlign: 'top', paddingTop: 10, fontWeight: 600, fontSize: 11 }}>
                           {idx + 1}
                         </td>
                         <td style={{ verticalAlign: 'top', paddingTop: 10 }}>
                           <div className="bom-identity-cell" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span className="mat-pill font-semibold" style={{ wordBreak: 'break-all' }}>{row.sourceMaterial}</span>
-                            <span className="sub-detail" style={{ fontSize: 11, color: 'var(--color-text-secondary, #4A5F77)' }}>
-                              Plant: <strong>{row.sourcePlant}</strong> | Use: {row.sourceUsage} | Alt: <strong>{row.sourceAltBom}</strong>
+                            <span className="mat-pill font-semibold" style={{ wordBreak: 'break-all' }}>{String(row.sourceMaterial || '').toUpperCase()}</span>
+                            <span className="sub-detail" style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              Plant: <strong>{String(row.sourcePlant || '').toUpperCase()}</strong> | Use: {row.sourceUsage || row.targetUsage || '1'} | Alt: <strong>{row.sourceAltBom || '01'}</strong>
                             </span>
                           </div>
                         </td>
                         <td style={{ verticalAlign: 'top', paddingTop: 10 }}>
                           <div className="bom-identity-cell" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span className="mat-pill font-semibold" style={{ wordBreak: 'break-all' }}>{row.targetMaterial}</span>
-                            <span className="sub-detail" style={{ fontSize: 11, color: 'var(--color-text-secondary, #4A5F77)' }}>
-                              Plant: <strong>{row.targetPlant}</strong> | Use: {row.targetUsage} | Alt: <strong style={{ color: 'var(--color-blue-600, #02579A)' }}>{row.targetAltBom}</strong>
+                            <span className="mat-pill font-semibold" style={{ wordBreak: 'break-all' }}>{String(row.targetMaterial || '').toUpperCase()}</span>
+                            <span className="sub-detail" style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              Plant: <strong>{String(row.targetPlant || '').toUpperCase()}</strong> | Use: {row.targetUsage || '1'} | Alt: <strong style={{ color: 'var(--color-blue-600)' }}>{row.targetAltBom || '01'}</strong>
                             </span>
                           </div>
                         </td>
@@ -435,9 +703,9 @@ export function BulkExecutionResultsView({
                               style={{
                                 display: 'inline-block',
                                 padding: '1px 6px',
-                                borderRadius: 'var(--radius-sm, 6px)',
-                                background: 'var(--color-blue-50, #EEF4F9)',
-                                color: 'var(--color-blue-700, #034375)',
+                                borderRadius: 'var(--radius-sm)',
+                                background: 'var(--color-blue-50)',
+                                color: 'var(--color-blue-700)',
                                 fontSize: 11,
                                 fontWeight: 600
                               }}
@@ -445,7 +713,7 @@ export function BulkExecutionResultsView({
                               {row.componentCount}
                             </span>
                           ) : (
-                            <span style={{ color: 'var(--color-text-muted, #7A8CA3)' }}>-</span>
+                            <span style={{ color: 'var(--color-text-muted)' }}>-</span>
                           )}
                         </td>
                         <td style={{ textAlign: 'center', verticalAlign: 'top', paddingTop: 8 }} className="col-status">
@@ -478,7 +746,7 @@ export function BulkExecutionResultsView({
                   <col style={{ width: 55 }} />
                   <col style={{ width: 50 }} />
                   <col style={{ width: 120 }} />
-                  <col style={{ width: 'var(--table-col-status-min-width, 140px)', minWidth: 140 }} />
+                  <col style={{ width: 'var(--table-col-status-min-width)', minWidth: 140 }} />
                   <col style={{ width: 'auto' }} />
                 </colgroup>
                 <thead>
@@ -489,7 +757,7 @@ export function BulkExecutionResultsView({
                     <th style={{ width: 55, textAlign: 'center' }}>Usage</th>
                     <th style={{ width: 50, textAlign: 'center' }}>Alt</th>
                     <th style={{ width: 120 }}>BOM Number</th>
-                    <th className="col-status" style={{ width: 'var(--table-col-status-min-width, 140px)', minWidth: 140, textAlign: 'center' }}>Status</th>
+                    <th className="col-status" style={{ width: 'var(--table-col-status-min-width)', minWidth: 140, textAlign: 'center' }}>Status</th>
                     <th style={{ width: 'auto' }}>Message / Details</th>
                   </tr>
                 </thead>
@@ -500,7 +768,7 @@ export function BulkExecutionResultsView({
 
                     return (
                       <tr key={rowKey} data-testid={`execution-row-${idx}`}>
-                        <td style={{ textAlign: 'center', color: 'var(--sap-text-muted, #7A8CA3)', verticalAlign: 'top', paddingTop: 10 }}>
+                        <td style={{ textAlign: 'center', color: 'var(--sap-text-muted)', verticalAlign: 'top', paddingTop: 10 }}>
                           {row.sequenceNum || idx + 1}
                         </td>
                         <td style={{ fontWeight: 600, verticalAlign: 'top', paddingTop: 10, wordBreak: 'break-all' }}>
@@ -509,7 +777,7 @@ export function BulkExecutionResultsView({
                         <td style={{ verticalAlign: 'top', paddingTop: 10 }}>{row.plant}</td>
                         <td style={{ textAlign: 'center', verticalAlign: 'top', paddingTop: 10 }}>{row.bomUsage}</td>
                         <td style={{ textAlign: 'center', verticalAlign: 'top', paddingTop: 10 }}>{row.alternativeBom}</td>
-                        <td style={{ verticalAlign: 'top', paddingTop: 10, fontFamily: 'var(--font-mono, monospace)', fontSize: 12 }}>
+                        <td style={{ verticalAlign: 'top', paddingTop: 10, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
                           {row.bomNumber || '-'}
                         </td>
                         <td style={{ textAlign: 'center', verticalAlign: 'top', paddingTop: 8 }} className="col-status">
@@ -545,7 +813,7 @@ export function BulkExecutionResultsView({
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 'var(--space-12, 12px)'
+          gap: 'var(--space-12)'
         }}
       >
         <button
@@ -553,10 +821,10 @@ export function BulkExecutionResultsView({
           className="sap-button primary"
           onClick={onBack}
           style={{
-            height: 'var(--size-button-height, 40px)',
+            height: 'var(--size-button-height)',
             padding: '0 20px',
-            fontSize: 'var(--font-size-13, 13px)',
-            borderRadius: 'var(--radius-md, 8px)'
+            fontSize: 'var(--font-size-13)',
+            borderRadius: 'var(--radius-md)'
           }}
         >
           Return to Launchpad
@@ -566,10 +834,10 @@ export function BulkExecutionResultsView({
           className="sap-button"
           onClick={onReset}
           style={{
-            height: 'var(--size-button-height, 40px)',
+            height: 'var(--size-button-height)',
             padding: '0 20px',
-            fontSize: 'var(--font-size-13, 13px)',
-            borderRadius: 'var(--radius-md, 8px)'
+            fontSize: 'var(--font-size-13)',
+            borderRadius: 'var(--radius-md)'
           }}
         >
           Upload Another File
