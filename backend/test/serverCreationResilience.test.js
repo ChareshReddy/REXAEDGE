@@ -117,12 +117,7 @@ async function run() {
     assert.strictEqual(schemaColumns.has('validated_ip'), false, 'Schema must NOT define validated_ip');
     console.log(`   ✓ Successfully extracted ${schemaColumns.size} schema columns from database SQL files`);
 
-    // Ensure allowlist has mock host and allow untested servers
-    inMemorySupabase.allowlist = [
-      { pattern: '10.0.0.0/8', type: 'Sandbox', comment: 'Sandbox CIDR' },
-      { pattern: '10.20.30.40', type: 'Development', comment: 'Dev host' },
-      { pattern: '192.168.1.100', type: 'Production', comment: 'Prod host' }
-    ];
+    // Allow untested servers (there is no host allowlist; the server type comes from the request)
     inMemorySupabase.admin_settings = { allow_untested_servers: true, require_test_connection: false };
 
     // Seed test user token
@@ -151,6 +146,7 @@ async function run() {
     const createRes = await makeRequest('POST', '/api/servers', {
       name: 'Schema Guard Test Server',
       ashost: '10.20.30.40',
+      environment: 'Development',
       sysnr: '00',
       client: '100',
       sap_username: 'TEST_USER',
@@ -180,8 +176,8 @@ async function run() {
     assert.strictEqual(lastCreate.data.queue_timeout_ms, 15000, 'queue_timeout_seconds must be converted to queue_timeout_ms in ms');
     assert.strictEqual(lastCreate.data.rfc_call_timeout_ms, 30000, 'rfc_call_timeout_seconds must be converted to rfc_call_timeout_ms in ms');
     assert.strictEqual(lastCreate.data.environment, 'DEV', 'DB environment must satisfy sap_servers_environment_check constraint');
-    assert.strictEqual(createRes.body.server.environment, 'Development', 'API response environment must match allowlist type');
-    assert.strictEqual(createRes.body.server.type, 'Development', 'API response type must match allowlist type');
+    assert.strictEqual(createRes.body.server.environment, 'Development', 'API response environment must match the requested type');
+    assert.strictEqual(createRes.body.server.type, 'Development', 'API response type must match the requested type');
     assert.strictEqual('queue_timeout_seconds' in lastCreate.data, false, 'queue_timeout_seconds must not be written');
     assert.strictEqual('rfc_call_timeout_seconds' in lastCreate.data, false, 'rfc_call_timeout_seconds must not be written');
     assert.strictEqual('type' in lastCreate.data, false, 'type must not be written as database column');
@@ -208,22 +204,24 @@ async function run() {
 
     assert.strictEqual(lastUpdate.data.queue_timeout_ms, 25000, 'Updated queue_timeout_seconds must convert to queue_timeout_ms');
     assert.strictEqual(lastUpdate.data.rfc_call_timeout_ms, 50000, 'Updated rfc_call_timeout_seconds must convert to rfc_call_timeout_ms');
+    assert.strictEqual(lastUpdate.data.environment, 'DEV', 'Editing without a type must keep the existing type');
     assert.strictEqual('queue_timeout_seconds' in lastUpdate.data, false);
     assert.strictEqual('rfc_call_timeout_seconds' in lastUpdate.data, false);
     console.log('   ✓ Verified PUT /api/servers/:id writes ONLY schema columns with correct ms unit conversion');
 
-    // 6. Test connection-test endpoint returns allowlist type, NOT "Verified"
+    // 6. Test connection-test endpoint returns the server type, NOT "Verified"
     const testConnRes = await makeRequest('POST', '/api/servers/test', {
       ashost: '10.20.30.40',
+      environment: 'Development',
       sysnr: '00',
       client: '100'
     });
 
     assert.strictEqual(testConnRes.status, 200, `Connection test failed: ${JSON.stringify(testConnRes.body)}`);
-    assert.strictEqual(testConnRes.body.type, 'Development', 'Connection test must return allowlist type (Development)');
-    assert.ok(testConnRes.body.message.includes('Type: Development'), `Message must include allowlist type: ${testConnRes.body.message}`);
+    assert.strictEqual(testConnRes.body.type, 'Development', 'Connection test must return the server type (Development)');
+    assert.ok(testConnRes.body.message.includes('Type: Development'), `Message must include the server type: ${testConnRes.body.message}`);
     assert.strictEqual(testConnRes.body.message.includes('Type: Verified'), false, 'Message must NOT show "Type: Verified"');
-    console.log('   ✓ Verified test-connection returns allowlist type (Development), not "Type: Verified"');
+    console.log('   ✓ Verified test-connection returns the server type (Development), not "Type: Verified"');
 
     // 7. Verify SAP_SERVERS_ALLOWED_COLUMNS matches schemaColumns
     for (const col of SAP_SERVERS_ALLOWED_COLUMNS) {
@@ -256,6 +254,7 @@ async function run() {
     const prodServerRes = await makeRequest('POST', '/api/servers', {
       name: 'Prod System',
       ashost: '192.168.1.100',
+      environment: 'Production',
       sysnr: '00',
       client: '100',
       lang: 'EN',
@@ -269,7 +268,7 @@ async function run() {
     assert.strictEqual(prodServerRes.body.server.environment, 'Production', 'UI response environment for PROD server must be Production');
     console.log('   ✓ Verified normalizeEnvironmentForDb: unknown type rejected, Production stays PROD in DB');
 
-    console.log('✓ serverCreationResilience.test.js: All schema integrity and allowlist type tests passed');
+    console.log('✓ serverCreationResilience.test.js: All schema integrity and server type tests passed');
   } finally {
     server.close();
   }

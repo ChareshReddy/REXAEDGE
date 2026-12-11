@@ -199,7 +199,7 @@ test.describe('Stage 4: User Onboarding & First-Login Journey', () => {
     await expect(page.getByRole('heading', { name: 'Add your SAP server' })).not.toBeVisible();
   });
 
-  test('Step 4: My Servers View Displays Server Details with Read-Only Allowlist Type', async ({ page }, testInfo) => {
+  test('Step 4: My Servers View Displays Server Details with Server Type', async ({ page }, testInfo) => {
     const vpName = testInfo.project.name || 'desktop';
 
     const configuredServer = {

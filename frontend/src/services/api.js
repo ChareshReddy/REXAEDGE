@@ -874,31 +874,6 @@ export async function adminUpdateUserStatus(userId, isDisabled) {
 }
 
 /**
- * Retrieves the global server allowlist rules (Admin only).
- */
-export async function adminGetAllowlist() {
-  const response = await apiClient.get('/admin/allowlist');
-  const raw = response.data?.allowlist ?? response.data;
-  return Array.isArray(raw) ? raw : [];
-}
-
-/**
- * Adds a new server allowlist rule (Admin only).
- */
-export async function adminAddAllowlist(entry) {
-  const response = await apiClient.post('/admin/allowlist', entry);
-  return response.data?.entry ?? response.data;
-}
-
-/**
- * Deletes a server allowlist rule (Admin only).
- */
-export async function adminDeleteAllowlist(id) {
-  const response = await apiClient.delete(`/admin/allowlist/${id}`);
-  return response.data;
-}
-
-/**
  * Searches SAP materials by description or number with optional plant, type and BOM checks.
  */
 export async function searchMaterials(

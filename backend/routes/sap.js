@@ -253,13 +253,10 @@ router.get('/session-status', requireAuth, requireServerOwner, requireAppPermiss
 
   try {
     const resolveStart = Date.now();
-    const [targetServer, allowlist] = await Promise.all([
-      resolveTargetServer(req),
-      supabaseService.getAllowlist()
-    ]);
+    const targetServer = await resolveTargetServer(req);
     const resolveDur = Date.now() - resolveStart;
     if (resolveDur > 2000) {
-      console.warn(`[SlowStep] resolveTargetServer and allowlist fetch took ${resolveDur}ms`);
+      console.warn(`[SlowStep] resolveTargetServer took ${resolveDur}ms`);
     }
 
     if (process.env.SAP_BOM_MODE !== 'GUI') {
@@ -348,9 +345,9 @@ router.get('/session-status', requireAuth, requireServerOwner, requireAppPermiss
         }
       }
 
-      // 4. Check host allowlist with validation & slow logging
+      // 4. Check host safety (no loopback/metadata) with slow logging
       const hostValStart = Date.now();
-      const validation = await validateServerHost(targetServer, allowlist || []);
+      const validation = await validateServerHost(targetServer);
       const hostValDur = Date.now() - hostValStart;
       if (hostValDur > 2000) {
         console.warn(`[SlowStep] validateServerHost took ${hostValDur}ms`);

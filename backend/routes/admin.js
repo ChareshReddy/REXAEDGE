@@ -590,14 +590,12 @@ router.post('/servers', async (req, res) => {
       return res.status(parsed.error.status).json({ error: parsed.error.message, code: parsed.error.code });
     }
 
-    const [allowlist, adminSettings] = await Promise.all([
-      supabaseService.getAllowlist(),
+    const [adminSettings] = await Promise.all([
       supabaseService.getAdminSettings()
     ]);
 
     const envCheck = await validateAllowlistAndConnection({
       body: req.body,
-      allowlist,
       adminSettings,
       targetHost: parsed.targetHost,
       effectiveRouter: parsed.effectiveRouter,
@@ -692,10 +690,9 @@ router.put('/servers/:id', async (req, res) => {
       return res.status(parsed.error.status).json({ error: parsed.error.message, code: parsed.error.code });
     }
 
-    const allowlist = await supabaseService.getAllowlist();
     const envCheck = await validateAllowlistAndConnection({
       body: req.body,
-      allowlist,
+      existingEnvironment: existing.environment,
       targetHost: parsed.targetHost,
       effectiveRouter: parsed.effectiveRouter,
       effectiveSysnr: parsed.effectiveSysnr,
@@ -1211,123 +1208,5 @@ router.get('/jobs/:jobId/timeline', (req, res) => {
   });
 });
 
-/**
- * ============================================================================
- * SERVER ALLOWLIST MANAGEMENT ROUTES (Admin Only)
- * ============================================================================
- */
-
-/**
- * GET /api/admin/allowlist
- * Lists all active server allowlist rules.
- */
-router.get('/allowlist', async (req, res) => {
-  try {
-    const allowlist = await supabaseService.getAllowlist();
-    return res.status(200).json({ success: true, allowlist });
-  } catch (err) {
-    console.error('[Admin] Error fetching allowlist:', err.message);
-    return res.status(500).json({ error: 'Failed to retrieve allowlist.' });
-  }
-});
-
-/**
- * POST /api/admin/allowlist
- * Adds a new server allowlist rule (pattern, type, comment).
- */
-router.post('/allowlist', async (req, res) => {
-  const { pattern, type, comment } = req.body || {};
-  if (!pattern || !String(pattern).trim()) {
-    return res.status(400).json({ error: 'Pattern is required (e.g. 10.0.0.*, 10.0.0.0/16).' });
-  }
-
-  let entryType;
-  try {
-    const dbEnv = normalizeEnvironmentForDb(type);
-    entryType = mapDbEnvToUiType(dbEnv);
-  } catch (_) {
-    return res.status(400).json({
-      error: 'Allowlist entry type is required and must be Sandbox, Development, QA, or Production.'
-    });
-  }
-
-  try {
-    const result = await supabaseService.addAllowlistEntry({
-      pattern: String(pattern).trim(),
-      type: entryType,
-      comment: comment ? String(comment).trim() : null,
-      created_by: req.user.id
-    });
-
-    if (result.error) {
-      return res.status(400).json({ error: result.error.message || 'Failed to add allowlist entry.' });
-    }
-
-    auditLogger.logAction({
-      user: req.user.email,
-      sapUsername: req.user.email,
-      actionType: 'admin_add_allowlist',
-      recordId: result.data?.id || pattern,
-      afterValues: { pattern, type: entryType, comment },
-      task: `Admin added allowlist pattern "${pattern}" (${entryType})`,
-      reason: 'Administrator allowlist management'
-    });
-
-    recordRouteAudit(req, {
-      action: 'admin.allowlist_add',
-      feature: 'admin',
-      target: result.data?.id,
-      status: 'success',
-      message: `Allowlist rule added: ${pattern}`,
-      details: { pattern, type: entryType }
-    });
-
-    return res.status(201).json({ success: true, entry: result.data });
-  } catch (err) {
-    console.error('[Admin] Error adding allowlist rule:', err.message);
-    return res.status(500).json({ error: 'Failed to add allowlist rule.' });
-  }
-});
-
-/**
- * DELETE /api/admin/allowlist/:id
- * Removes a server allowlist rule.
- */
-router.delete('/allowlist/:id', async (req, res) => {
-  const { id } = req.params;
-  if (!id) {
-    return res.status(400).json({ error: 'Allowlist rule ID is required.' });
-  }
-
-  try {
-    const result = await supabaseService.deleteAllowlistEntry(id);
-    if (result.error) {
-      return res.status(400).json({ error: result.error.message || 'Failed to delete allowlist entry.' });
-    }
-
-    auditLogger.logAction({
-      user: req.user.email,
-      sapUsername: req.user.email,
-      actionType: 'admin_delete_allowlist',
-      recordId: id,
-      task: `Admin deleted allowlist rule ${id}`,
-      reason: 'Administrator allowlist management'
-    });
-
-    recordRouteAudit(req, {
-      action: 'admin.allowlist_delete',
-      feature: 'admin',
-      target: id,
-      status: 'success',
-      message: `Allowlist rule deleted: ${id}`,
-      details: { id }
-    });
-
-    return res.status(200).json({ success: true, message: 'Allowlist rule removed.' });
-  } catch (err) {
-    console.error('[Admin] Error deleting allowlist rule:', err.message);
-    return res.status(500).json({ error: 'Failed to delete allowlist rule.' });
-  }
-});
 
 export default router;

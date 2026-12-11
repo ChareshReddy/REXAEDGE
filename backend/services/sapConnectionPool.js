@@ -17,6 +17,7 @@
 
 import { Client } from 'open-rfc';
 import { supabaseService } from './supabaseClient.js';
+import { validateServerHost } from './serverAllowlistService.js';
 import {
   getCircuitBreaker,
   recordServerActivity,
@@ -284,8 +285,18 @@ export class SapConnectionPool {
         return client;
       }
 
+      // Same host safety check as direct connections: no SNC, message server,
+      // loopback or cloud-metadata targets; connect by the checked IP.
+      const validation = await validateServerHost(this.serverConfig);
+      if (!validation.permitted) {
+        const err = new Error(validation.message);
+        err.code = validation.code;
+        throw err;
+      }
       const { getRfcConnectionParams } = await import('./sapRfcClient.js');
-      const params = getRfcConnectionParams({ server: this.serverConfig });
+      const params = getRfcConnectionParams({
+        server: validation.validatedIp ? { ...this.serverConfig, ashost: validation.validatedIp } : this.serverConfig
+      });
       const client = new Client(params, DEFAULT_RFC_CLIENT_OPTIONS);
       await client.open();
       return client;

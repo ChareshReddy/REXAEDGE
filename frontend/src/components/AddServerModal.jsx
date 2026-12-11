@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Server, ShieldCheck, CheckCircle2, AlertCircle, RefreshCw, Eye, EyeOff } from 'lucide-react';
 import Modal from './ui/Modal';
 import { Button } from './ui/button';
+import { Select } from './ui/select';
 import {
   createMyServer,
   updateMyServer,
@@ -11,6 +12,17 @@ import {
   testAdminServerConnection
 } from '../services/api';
 import './ServerRoles.css';
+
+const SERVER_TYPES = ['Sandbox', 'Development', 'QA', 'Production'];
+
+// Stored values are SANDBOX / DEV / QA / PROD; the form shows the labels above.
+function toServerTypeLabel(value) {
+  const upper = String(value || '').trim().toUpperCase();
+  if (upper === 'DEV' || upper === 'DEVELOPMENT') return 'Development';
+  if (upper === 'PROD' || upper === 'PRODUCTION') return 'Production';
+  if (upper === 'QA') return 'QA';
+  return 'Sandbox';
+}
 
 export default function AddServerModal({
   isOpen,
@@ -28,6 +40,7 @@ export default function AddServerModal({
   const [sapUsername, setSapUsername] = useState('');
   const [sapPassword, setSapPassword] = useState('');
   const [isDefault, setIsDefault] = useState(false);
+  const [serverType, setServerType] = useState('Sandbox');
 
   const [showPassword, setShowPassword] = useState(false);
   const [testStatus, setTestStatus] = useState(null); // null | { success: true, message: string } | { success: false, message: string }
@@ -50,6 +63,7 @@ export default function AddServerModal({
       setSapUsername(serverToEdit.sap_username || '');
       setSapPassword(''); // Leave blank to keep existing
       setIsDefault(Boolean(serverToEdit.is_default));
+      setServerType(toServerTypeLabel(serverToEdit.environment || serverToEdit.type));
     } else {
       setName('');
       setAshost('');
@@ -59,6 +73,7 @@ export default function AddServerModal({
       setSapUsername('');
       setSapPassword('');
       setIsDefault(isOnboarding); // Onboarding defaults to true
+      setServerType('Sandbox');
     }
     setTestStatus(null);
     setTestedSnapshot(null);
@@ -143,10 +158,9 @@ export default function AddServerModal({
         ? await testAdminServerConnection(payload, serverToEdit?.id || null)
         : await testServerConnection(payload, serverToEdit?.id || null);
       if (result?.success) {
-        const allowlistType = result.type || result.environment || 'Sandbox';
         setTestStatus({
           success: true,
-          message: `Connection successful (${result.responseTimeMs || 0} ms) - Type: ${allowlistType}`
+          message: `Connection successful (${result.responseTimeMs || 0} ms)`
         });
         setTestedSnapshot({
           ashost: ashost.trim(),
@@ -198,6 +212,7 @@ export default function AddServerModal({
         client: client.trim(),
         saprouter: saprouter.trim() || undefined,
         sap_username: sapUsername.trim(),
+        environment: serverType,
         ...(mode === 'user' ? { is_default: Boolean(isDefault) } : {})
       };
 
@@ -406,11 +421,25 @@ export default function AddServerModal({
               <span style={{ fontSize: '11px', color: 'var(--color-danger)', marginTop: '2px', display: 'block' }}>
                 {fieldErrors.ashost}
               </span>
-            ) : (
-              <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                Must match an approved corporate allowlist pattern.
-              </span>
-            )}
+            ) : null}
+          </div>
+
+          {/* Server Type */}
+          <div>
+            <label
+              htmlFor="server-type"
+              style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-text)', marginBottom: '4px' }}
+            >
+              Server Type *
+            </label>
+            <Select
+              id="server-type"
+              name="serverType"
+              value={serverType}
+              onChange={(e) => setServerType(e.target.value)}
+            >
+              {SERVER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+            </Select>
           </div>
 
           {/* System Number and Client */}

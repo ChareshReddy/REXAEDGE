@@ -203,12 +203,12 @@ function AppContent({
     if (tab === 'admin_users') return '/admin/users';
     if (tab === 'admin_servers') return '/admin/servers';
     if (tab === 'admin_permissions') return '/admin/permissions';
-    if (tab === 'admin_allowlist') return '/admin/allowlist';
+    if (tab === 'admin_allowlist') return '/admin/settings';
     if (tab === 'admin_logs') return '/admin/logs/audit';
     if (tab === 'admin') {
       if (subView === 'servers') return '/admin/servers';
       if (subView === 'permissions') return '/admin/permissions';
-      if (subView === 'allowlist') return '/admin/allowlist';
+      if (subView === 'allowlist') return '/admin/settings';
       if (subView === 'logs' || subView === 'audit' || subView === 'activity-logs') return '/admin/logs/audit';
       return '/admin/users';
     }
@@ -1281,12 +1281,11 @@ function AppContent({
                 tooltipDetail = `${serverName}: Disabled by administrator`;
               } else if (
                 code === 'HOST_NOT_ALLOWED' ||
-                code === 'ALLOWLIST_EMPTY' ||
                 code === 'DNS_REBINDING_REFUSED' ||
                 code === 'DNS_RESOLUTION_FAILED' ||
-                /allowlist|rebinding|forbidden internal address/i.test(msg)
+                /rebinding|forbidden internal address|could not resolve/i.test(msg)
               ) {
-                tooltipDetail = `${serverName}: Host not allowlisted`;
+                tooltipDetail = `${serverName}: Host address not found or not permitted`;
               } else if (
                 code === 'SAP_LOGIN_FAILED' ||
                 code === 'RFC_LOGON_FAILURE' ||

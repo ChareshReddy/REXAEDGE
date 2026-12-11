@@ -345,6 +345,34 @@ async function runTests() {
     console.log('   ✓ Aborted request released queue slot immediately without holding connection');
   }
 
+  // -------------------------------------------------------------------------
+  // Test: Real connections refuse loopback / cloud-metadata hosts and router hops
+  // (the same host safety check as direct connections; there is no allowlist)
+  // -------------------------------------------------------------------------
+  console.log('\nTesting pool refuses forbidden internal hosts before connecting:');
+  {
+    const prevMock = process.env.USE_MOCK_SAP;
+    process.env.USE_MOCK_SAP = 'false';
+    try {
+      const cases = [
+        { ashost: '169.254.169.254', sysnr: '00', client: '100' },
+        { ashost: '127.0.0.1', sysnr: '00', client: '100' },
+        { ashost: '192.168.50.7', router: '/H/127.0.0.1/H/', sysnr: '00', client: '100' }
+      ];
+      for (const [i, cfg] of cases.entries()) {
+        const pool = new SapConnectionPool(`forbidden-host-${i}`, cfg);
+        await assert.rejects(
+          () => pool._createClient(2000),
+          (err) => ['HOST_NOT_ALLOWED', 'ROUTER_HOP_NOT_ALLOWED'].includes(err.code),
+          `Pool must refuse ${cfg.router || cfg.ashost}`
+        );
+      }
+      console.log('   ✓ Metadata host, loopback host and loopback router hop are refused');
+    } finally {
+      process.env.USE_MOCK_SAP = prevMock;
+    }
+  }
+
   await resetAllPools();
   console.log('\n============================================================');
   console.log('✅ ALL SAP CONNECTION POOL & PRIORITY QUEUE TESTS PASSED!   ');

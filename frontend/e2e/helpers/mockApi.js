@@ -132,12 +132,6 @@ export const mockAdminUsers = [
   { id: 'user-2', email: 'contractor@rexaedge.com', role: 'user', created_at: '2026-02-15T00:00:00Z', is_disabled: true }
 ];
 
-export const mockAllowlist = [
-  { id: 'al-1', pattern: '203.0.113.51', type: 'Sandbox', comment: 'Sandbox Gateway', created_at: '2026-03-01T00:00:00Z' },
-  { id: 'al-2', pattern: '192.168.100.0/24', type: 'Development', comment: 'Internal Dev Network', created_at: '2026-03-02T00:00:00Z' },
-  { id: 'al-3', pattern: '10.*', type: 'QA', comment: 'QA VPC Range', created_at: '2026-03-03T00:00:00Z' }
-];
-
 export const mockAdminLogs = [
   {
     id: 'log-audit-1',
@@ -620,25 +614,6 @@ export async function setupMocks(page, { authenticated = true, user = mockAdminU
         }, 201);
       }
       return respondJson({ success: true, data: mockAdminUsers, users: mockAdminUsers });
-    }
-
-    // 15b. Admin Server Allowlist
-    if (url.includes('/api/admin/allowlist')) {
-      if (method === 'POST') {
-        const postData = request.postDataJSON() || {};
-        const newEntry = {
-          id: `al-${Date.now()}`,
-          pattern: postData.pattern || '192.168.1.0/24',
-          type: postData.type || 'Sandbox',
-          comment: postData.comment || 'Test rule',
-          created_at: new Date().toISOString()
-        };
-        return respondJson(newEntry, 201);
-      }
-      if (method === 'DELETE') {
-        return respondJson({ success: true });
-      }
-      return respondJson(mockAllowlist);
     }
 
     // 16. Admin Servers

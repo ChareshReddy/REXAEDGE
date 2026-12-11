@@ -38,9 +38,6 @@ import {
   adminUpdateUserStatus,
   adminUpdateServerStatus,
   adminAssignServerOwner,
-  adminGetAllowlist,
-  adminAddAllowlist,
-  adminDeleteAllowlist,
   getAdminServersOverview,
   saveAdminServerAssignments,
   revokeAdminServerAssignment,
@@ -202,13 +199,6 @@ export default function AdminView({
   const [permissions, setPermissions] = useState(initialPermissions);
   const [permissionsError, setPermissionsError] = useState('');
   const [migrationPending, setMigrationPending] = useState(false);
-  const [allowlist, setAllowlist] = useState([]);
-  const [allowlistError, setAllowlistError] = useState('');
-  const [allowlistSearch, setAllowlistSearch] = useState('');
-  const [isAllowlistModalOpen, setIsAllowlistModalOpen] = useState(false);
-  const [allowlistFormData, setAllowlistFormData] = useState({ pattern: '', type: 'Sandbox', comment: '' });
-  const [allowlistSubmitting, setAllowlistSubmitting] = useState(false);
-  const [allowlistModalError, setAllowlistModalError] = useState('');
   const [resetResultModal, setResetResultModal] = useState({
     isOpen: false,
     user: null,
@@ -288,12 +278,12 @@ export default function AdminView({
   });
 
   useEffect(() => {
-    const isBusy = userSubmitting || serverSubmitting || grantSubmitting || allowlistSubmitting || confirmModal.isLoading;
+    const isBusy = userSubmitting || serverSubmitting || grantSubmitting || confirmModal.isLoading;
     activityTracker.setOperation('admin_ops', isBusy);
     return () => {
       activityTracker.setOperation('admin_ops', false);
     };
-  }, [userSubmitting, serverSubmitting, grantSubmitting, allowlistSubmitting, confirmModal.isLoading]);
+  }, [userSubmitting, serverSubmitting, grantSubmitting, confirmModal.isLoading]);
 
   // Load all admin data independently with Promise.allSettled
   const loadData = async () => {
@@ -301,12 +291,10 @@ export default function AdminView({
     setErrorMessage('');
     setUsersError('');
     setServersError('');
-    setAllowlistError('');
     try {
-      const [usersResult, serversResult, allowlistResult] = await Promise.allSettled([
+      const [usersResult, serversResult] = await Promise.allSettled([
         getAdminUsers(),
-        getAdminServersOverview(),
-        adminGetAllowlist()
+        getAdminServersOverview()
       ]);
 
       const globalErrors = [];
@@ -342,17 +330,6 @@ export default function AdminView({
         setServersError(serverErr);
       }
 
-      // 3. Server Allowlist Tab
-      if (allowlistResult.status === 'fulfilled') {
-        const val = allowlistResult.value;
-        const list = Array.isArray(val) ? val : (val?.allowlist || []);
-        setAllowlist(list);
-        setAllowlistError('');
-      } else {
-        const alErr = allowlistResult.reason?.response?.data?.error || allowlistResult.reason?.message || 'Failed to retrieve allowlist.';
-        console.error('[Admin] Error loading allowlist:', allowlistResult.reason);
-        setAllowlistError(alErr);
-      }
     } catch (err) {
       console.error('Failed to load admin data:', err);
       setErrorMessage(err.response?.data?.error || err.message || 'Failed to load administration data.');
@@ -518,57 +495,6 @@ export default function AdminView({
           await loadData();
         } catch (err) {
           triggerNotice(err.response?.data?.error || err.message || `Failed to ${actionLabel} user.`, true);
-          setConfirmModal((prev) => ({ ...prev, isLoading: false }));
-        }
-      }
-    });
-  };
-
-  // --- Allowlist Handlers ---
-  const handleOpenAddAllowlistModal = () => {
-    setAllowlistFormData({ pattern: '', type: 'Sandbox', comment: '' });
-    setAllowlistModalError('');
-    setIsAllowlistModalOpen(true);
-  };
-
-  const handleCreateAllowlistRule = async (e) => {
-    e.preventDefault();
-    if (!allowlistFormData.pattern?.trim()) {
-      setAllowlistModalError('Pattern is required (e.g. 192.168.1.0/24, 203.0.113.51, or 10.*).');
-      return;
-    }
-    setAllowlistSubmitting(true);
-    setAllowlistModalError('');
-    try {
-      const res = await adminAddAllowlist(allowlistFormData);
-      const created = res?.entry || res;
-      setAllowlist((prev) => [created, ...(Array.isArray(prev) ? prev : [])]);
-      setIsAllowlistModalOpen(false);
-      triggerNotice(`Pattern "${created.pattern}" added to allowlist successfully.`);
-    } catch (err) {
-      setAllowlistModalError(err.response?.data?.error || err.message || 'Failed to add pattern to allowlist.');
-    } finally {
-      setAllowlistSubmitting(false);
-    }
-  };
-
-  const handleDeleteAllowlistRule = (rule) => {
-    setConfirmModal({
-      isOpen: true,
-      title: 'Delete Allowlist Pattern',
-      message: `Are you sure you want to delete pattern "${rule.pattern}"? Servers matching only this pattern will no longer be permitted to connect.`,
-      confirmText: 'Delete Pattern',
-      isDanger: true,
-      isLoading: false,
-      onConfirm: async () => {
-        setConfirmModal((prev) => ({ ...prev, isLoading: true }));
-        try {
-          await adminDeleteAllowlist(rule.id);
-          setAllowlist((prev) => (Array.isArray(prev) ? prev.filter((r) => r.id !== rule.id) : []));
-          triggerNotice(`Allowlist pattern "${rule.pattern}" removed successfully.`);
-          setConfirmModal((prev) => ({ ...prev, isOpen: false, isLoading: false }));
-        } catch (err) {
-          triggerNotice(err.response?.data?.error || err.message || 'Failed to delete pattern.', true);
           setConfirmModal((prev) => ({ ...prev, isLoading: false }));
         }
       }
@@ -814,12 +740,6 @@ export default function AdminView({
     (p.permissions && formatPermissionsSummary(p.permissions).toLowerCase().includes(permSearch.toLowerCase()))
   );
 
-  const filteredAllowlist = (Array.isArray(allowlist) ? allowlist : []).filter((a) =>
-    (a.pattern && a.pattern.toLowerCase().includes(allowlistSearch.toLowerCase())) ||
-    (a.type && a.type.toLowerCase().includes(allowlistSearch.toLowerCase())) ||
-    (a.comment && a.comment.toLowerCase().includes(allowlistSearch.toLowerCase()))
-  );
-
   const formatRelativeTime = (iso) => {
     if (!iso) return 'Never';
     const diffSec = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
@@ -884,7 +804,7 @@ export default function AdminView({
     users: 'Users',
     servers: 'Servers',
     permissions: 'Permissions',
-    allowlist: 'Server Allowlist',
+    allowlist: 'Settings',
     'activity-logs': 'Logs'
   };
   const currentAdminTitle = adminTabTitles[activeTab] || 'System & User Management';
@@ -942,7 +862,6 @@ export default function AdminView({
           >
             <Settings size={14} />
             <span>Settings</span>
-            <span className="sap-admin-tab-badge">{allowlistError ? '!' : (Array.isArray(allowlist) ? allowlist.length : 0)}</span>
           </button>
 
           <button
@@ -1413,20 +1332,11 @@ export default function AdminView({
     )}
 
         {/* =========================================================================
-            TAB 3: SETTINGS (ALLOWLIST & CONNECTION LIMITS)
+            TAB 3: SETTINGS (CONNECTION LIMITS)
            ========================================================================= */}
         {activeTab === 'allowlist' && (
           <div style={{ width: '100%' }}>
-            {allowlistError ? (
-              <AdminTabErrorState
-                title="Failed to Load Server Allowlist"
-                message={allowlistError}
-                onRetry={loadData}
-                isLoading={isLoading}
-              />
-            ) : (
-              <>
-                {/* Connection Limits and Security Policy Card */}
+            {/* Connection Limits and Security Policy Card */}
             <div style={{
               background: 'var(--color-surface)',
               border: '1px solid var(--sap-border-subtle)',
@@ -1461,99 +1371,8 @@ export default function AdminView({
                 </div>
               </div>
             </div>
-
-            <div className="sap-toolbar sap-admin-users-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1, maxWidth: 360 }}>
-                <SearchInput
-                  placeholder="Filter allowlist patterns..."
-                  value={allowlistSearch}
-                  onChange={(e) => setAllowlistSearch(e.target.value)}
-                  wrapperStyle={{ width: '100%' }}
-                  style={{ height: 32, fontSize: 12 }}
-                />
-              </div>
-
-              <button
-                type="button"
-                className="sap-button primary"
-                onClick={handleOpenAddAllowlistModal}
-                style={{ height: 32, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0 14px' }}
-              >
-                <Plus size={14} />
-                <span>Add Allowlist Pattern</span>
-              </button>
-            </div>
-
-            <div className="sap-admin-table-scroll sap-table-container" tabIndex={0} role="region" aria-label="Allowlist Table">
-              <table className="sap-table sap-admin-compact-table" style={{ width: '100%', tableLayout: 'fixed' }}>
-                <colgroup>
-                  <col style={{ width: 260 }} />
-                  <col style={{ width: 140 }} />
-                  <col style={{ width: 280 }} />
-                  <col style={{ width: 140 }} />
-                  <col style={{ width: 90 }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>Host / IP / CIDR Pattern</th>
-                    <th>Environment</th>
-                    <th>Comment</th>
-                    <th>Created date</th>
-                    <th className="actions-column" style={{ textAlign: 'center' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredAllowlist.length > 0 ? (
-                    filteredAllowlist.map((rule) => {
-                      const envKey = (rule.type || '').toLowerCase().startsWith('prod') ? 'prod' :
-                                     (rule.type || '').toLowerCase().startsWith('dev') ? 'dev' :
-                                     (rule.type || '').toLowerCase().startsWith('qa') ? 'qa' : 'sandbox';
-                      return (
-                        <tr key={rule.id}>
-                          <td>
-                            <code style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--sap-text-dark)', fontSize: 12 }}>
-                              {rule.pattern}
-                            </code>
-                          </td>
-                          <td>
-                            <span className={`sap-env-badge sap-env-badge-${envKey}`}>
-                              {rule.type || 'Sandbox'}
-                            </span>
-                          </td>
-                          <td style={{ color: 'var(--sap-text-muted)', fontSize: 12 }}>
-                            {rule.comment || '—'}
-                          </td>
-                          <td style={{ color: 'var(--sap-text-muted)', fontSize: 11.5 }}>
-                            {rule.created_at ? new Date(rule.created_at).toLocaleDateString() : 'N/A'}
-                          </td>
-                          <td className="actions-column" style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                            <button
-                              type="button"
-                              className="rx-table-action-delete"
-                              onClick={() => handleDeleteAllowlistRule(rule)}
-                              title="Delete Pattern"
-                              aria-label="Delete Pattern"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={5} style={{ padding: '20px 12px', textAlign: 'center', color: 'var(--sap-text-subtle)' }}>
-                        No allowlist patterns found.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </>
+          </div>
         )}
-      </div>
-    )}
 
         {/* =========================================================================
             TAB 4: ACTIVITY LOGS (AUDIT & ERRORS)
@@ -1845,93 +1664,6 @@ export default function AdminView({
             <span>{resetResultModal.copied ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
-      </Modal>
-
-      {/* =========================================================================
-          MODAL: ADD SERVER ALLOWLIST PATTERN
-         ========================================================================= */}
-      <Modal
-        isOpen={isAllowlistModalOpen}
-        onClose={() => !allowlistSubmitting && setIsAllowlistModalOpen(false)}
-        title="Add Server Allowlist Pattern"
-        subtitle="Specify allowed hostnames, IP addresses, or CIDR subnets"
-        icon={Shield}
-        iconColor="var(--sap-primary)"
-        maxWidth={540}
-        isLoading={allowlistSubmitting}
-        footer={
-          <>
-            <button
-              type="button"
-              className="sap-button"
-              onClick={() => setIsAllowlistModalOpen(false)}
-              disabled={allowlistSubmitting}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              form="allowlist-form"
-              className="sap-button primary"
-              disabled={allowlistSubmitting}
-            >
-              {allowlistSubmitting ? 'Adding...' : 'Add Pattern'}
-            </button>
-          </>
-        }
-      >
-        <form id="allowlist-form" onSubmit={handleCreateAllowlistRule}>
-          {allowlistModalError && (
-            <Notification
-              placement="inline"
-              type="error"
-              message={allowlistModalError}
-              onClose={() => setAllowlistModalError('')}
-            />
-          )}
-
-          <div className="flex flex-col gap-4">
-            <FieldWrapper label="Host / IP / CIDR Pattern" required htmlFor="allowlist-pattern" hint="e.g. 192.168.1.0/24, 203.0.113.51, 10.*, or *.corp">
-              <input
-                id="allowlist-pattern"
-                type="text"
-                className="sap-input"
-                placeholder="192.168.1.0/24 or 10.*"
-                value={allowlistFormData.pattern}
-                onChange={(e) => setAllowlistFormData((prev) => ({ ...prev, pattern: e.target.value }))}
-                required
-                style={{ width: '100%', height: 32 }}
-              />
-            </FieldWrapper>
-
-            <FieldWrapper label="Environment" required htmlFor="allowlist-type">
-              <select
-                id="allowlist-type"
-                className="sap-input"
-                value={allowlistFormData.type}
-                onChange={(e) => setAllowlistFormData((prev) => ({ ...prev, type: e.target.value }))}
-                style={{ width: '100%', height: 32 }}
-              >
-                <option value="Sandbox">Sandbox</option>
-                <option value="Development">Development</option>
-                <option value="QA">QA</option>
-                <option value="Production">Production</option>
-              </select>
-            </FieldWrapper>
-
-            <FieldWrapper label="Comment / Purpose" htmlFor="allowlist-comment" hint="Describe the destination or reason for this entry">
-              <input
-                id="allowlist-comment"
-                type="text"
-                className="sap-input"
-                placeholder="e.g. Corporate SAP ECC Gateway"
-                value={allowlistFormData.comment}
-                onChange={(e) => setAllowlistFormData((prev) => ({ ...prev, comment: e.target.value }))}
-                style={{ width: '100%', height: 32 }}
-              />
-            </FieldWrapper>
-          </div>
-        </form>
       </Modal>
 
       {/* =========================================================================

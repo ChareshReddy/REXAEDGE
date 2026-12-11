@@ -56,34 +56,18 @@ test.describe('Stage 2: Enterprise Administration UI', () => {
     await expect(page.locator('text=Password Reset Successfully')).not.toBeVisible();
   });
 
-  test('Capture Admin Server Allowlist Tab & Modal', async ({ page }, testInfo) => {
+  test('Capture Admin Settings Tab (connection limits, no allowlist)', async ({ page }, testInfo) => {
     const vpName = testInfo.project.name || 'desktop';
 
-    // 1. Click Settings / Server Allowlist tab
-    const allowlistTab = page.locator('button:has-text("Settings"), button:has-text("Server Allowlist")').first();
-    await allowlistTab.click();
+    const settingsTab = page.locator('button.sap-admin-nav-tab:has-text("Settings")').first();
+    await settingsTab.click();
 
-    // Verify allowlist table and policies
-    await expect(page.locator('text=203.0.113.51').first()).toBeVisible();
-    await expect(page.locator('text=Sandbox Gateway').first()).toBeVisible();
-    await expect(page.locator('text=192.168.100.0/24').first()).toBeVisible();
+    await expect(page.locator('text=Platform Connection Limits').first()).toBeVisible();
+    await expect(page.locator('button:has-text("Add Allowlist Pattern")')).toHaveCount(0);
+    await expect(page.locator('input[placeholder="Filter allowlist patterns..."]')).toHaveCount(0);
 
     await page.screenshot({
-      path: path.join(ARTIFACT_DIR, `admin-allowlist-${vpName}.png`),
-      fullPage: false
-    });
-
-    // 2. Click Add Pattern button
-    const addBtn = page.locator('button:has-text("Add Allowlist Pattern"), button:has-text("Add Pattern")').first();
-    await addBtn.click();
-
-    // Verify Add Pattern modal
-    await expect(page.locator('text=Add Server Allowlist Pattern')).toBeVisible();
-    await expect(page.locator('#allowlist-pattern')).toBeVisible();
-    await expect(page.locator('#allowlist-type')).toBeVisible();
-
-    await page.screenshot({
-      path: path.join(ARTIFACT_DIR, `admin-add-allowlist-modal-${vpName}.png`),
+      path: path.join(ARTIFACT_DIR, `admin-settings-${vpName}.png`),
       fullPage: false
     });
   });

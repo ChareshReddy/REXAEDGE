@@ -11,10 +11,6 @@ import assert from 'node:assert/strict';
 import http from 'http';
 import {
   isIpAddress,
-  matchCidr,
-  matchPattern,
-  getPatternSpecificity,
-  findBestAllowlistMatch,
   validateRouterString,
   validateServerHost,
   isBlockedSsrfTarget
@@ -179,10 +175,13 @@ test('Stage 2 Core: SSRF & Security Defense (Loopback, Metadata, DNS Rebinding, 
     assert.strictEqual(res.code, 'HOST_NOT_ALLOWED');
   });
 
-  await t.test('Non-allowlisted hosts are strictly rejected', async () => {
-    const res = await validateServerHost({ ashost: '203.0.113.88' }, inMemorySupabase.server_allowlist);
-    assert.strictEqual(res.permitted, false);
-    assert.strictEqual(res.code, 'HOST_NOT_ALLOWED');
+  await t.test('Any normal host and router are permitted (no administrator allowlist)', async () => {
+    const res = await validateServerHost({ ashost: '203.0.113.88' }, []);
+    assert.strictEqual(res.permitted, true);
+    assert.strictEqual(res.validatedIp, '203.0.113.88');
+
+    const routed = await validateServerHost({ ashost: '192.168.50.7', router: '/H/203.0.113.99/H/' }, []);
+    assert.strictEqual(routed.permitted, true);
   });
 
   await t.test('Router string with /P/ password is strictly rejected', async () => {
@@ -222,38 +221,18 @@ test('Stage 2 Core: SSRF & Security Defense (Loopback, Metadata, DNS Rebinding, 
   });
 });
 
-test('Stage 2 Core: Server Type Taken from Allowlist (Most Specific Match)', async (t) => {
-  await t.test('Exact match takes precedence over wildcard and sets Sandbox', () => {
-    const best = findBestAllowlistMatch('203.0.113.51', inMemorySupabase.server_allowlist);
-    assert.strictEqual(best.type, 'Sandbox');
-    assert.strictEqual(best.pattern, '203.0.113.51');
-  });
-
-  await t.test('CIDR /24 match takes precedence over broader wildcard and sets Production', () => {
-    // 192.168.1.5 matches both '192.168.1.0/24' (Prod) and '192.168.*' (Dev)
-    // /24 must win because it has higher specificity score
-    const best = findBestAllowlistMatch('192.168.1.5', inMemorySupabase.server_allowlist);
-    assert.strictEqual(best.type, 'Production');
-    assert.strictEqual(best.pattern, '192.168.1.0/24');
-  });
-
-  await t.test('Wildcard matches fallback when no CIDR/exact match exists and sets Development', () => {
-    const best = findBestAllowlistMatch('192.168.99.10', inMemorySupabase.server_allowlist);
-    assert.strictEqual(best.type, 'Development');
-  });
-});
-
 test('Stage 2 Core: My Servers API (CRUD, Owner-Scoped, Password Handling, Limits)', async (t) => {
   inMemorySupabase.servers = []; // Clear for clean test state
   let createdServerId = null;
 
-  await t.test('User A creates a server -> type derived from allowlist, password encrypted, default set', async () => {
+  await t.test('User A creates a server -> type taken from the form, password encrypted, default set', async () => {
     const res = await makeRequest(
       'POST',
       '/api/servers',
       {
         name: 'My Dev SAP',
         ashost: '192.168.1.50',
+        environment: 'Production',
         sysnr: '00',
         client: '100',
         sap_username: 'DEVELOPER_A',
@@ -265,7 +244,7 @@ test('Stage 2 Core: My Servers API (CRUD, Owner-Scoped, Password Handling, Limit
 
     assert.strictEqual(res.status, 201);
     assert.ok(res.body.server);
-    assert.strictEqual(res.body.server.environment, 'Production'); // Derived from 192.168.1.0/24
+    assert.strictEqual(res.body.server.environment, 'Production'); // Chosen in the form
     assert.strictEqual(res.body.server.is_default, true); // First server becomes default
     assert.strictEqual(res.body.server.max_connections, 5); // Capped by admin max
     assert.strictEqual(res.body.server.sap_password, undefined); // Password NEVER returned in response

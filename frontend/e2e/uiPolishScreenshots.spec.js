@@ -51,41 +51,37 @@ test.describe('UI Fixes & Polish Verification', () => {
     await page.screenshot({ path: shotPath, fullPage: true });
   });
 
-  test('2. Admin > Settings search input (/admin/allowlist)', async ({ page }, testInfo) => {
+  test('2. Admin > Settings page (/admin/settings) has no allowlist', async ({ page }, testInfo) => {
     const vp = `${testInfo.project.use.viewport.width}x${testInfo.project.use.viewport.height}`;
+    await page.goto('/admin/settings', { waitUntil: 'networkidle' });
+
+    await expect(page.locator('text=Platform Connection Limits').first()).toBeVisible();
+    await expect(page.locator('input[placeholder="Filter allowlist patterns..."]')).toHaveCount(0);
+
+    // Old bookmarks to /admin/allowlist land on the Settings page
     await page.goto('/admin/allowlist', { waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(/\/admin\/settings$/);
 
-    // Verify SearchInput with placeholder is visible
-    const searchInput = page.locator('input[placeholder="Filter allowlist patterns..."]');
-    await expect(searchInput).toBeVisible();
-
-    // Verify left padding >= 36px so placeholder text doesn't overlap 16px icon
-    const paddingLeft = await searchInput.evaluate((el) => {
-      return parseInt(window.getComputedStyle(el).paddingLeft, 10);
-    });
-    expect(paddingLeft).toBeGreaterThanOrEqual(36);
-
-    const shotPath = path.join(ARTIFACT_DIR, `fix2-admin-allowlist-${vp}.png`);
+    const shotPath = path.join(ARTIFACT_DIR, `fix2-admin-settings-${vp}.png`);
     await page.screenshot({ path: shotPath, fullPage: true });
   });
 
-  test('3. Standard Popup Header (Add Server Allowlist Pattern)', async ({ page }, testInfo) => {
+  test('3. Standard Popup Header (Add SAP Server, with Server Type field)', async ({ page }, testInfo) => {
     const vp = `${testInfo.project.use.viewport.width}x${testInfo.project.use.viewport.height}`;
-    await page.goto('/admin/allowlist', { waitUntil: 'networkidle' });
+    await page.goto('/admin/servers', { waitUntil: 'networkidle' });
 
-    // Click Add Allowlist Pattern
-    const addBtn = page.locator('button:has-text("Add Allowlist Pattern")');
-    await addBtn.click();
+    await page.locator('[data-testid="admin-add-server-btn"]').click();
 
-    // Verify standard modal elements
-    await expect(page.locator('text=Add Server Allowlist Pattern')).toBeVisible();
-    await expect(page.locator('text=Specify allowed hostnames, IP addresses, or CIDR subnets')).toBeVisible();
+    await expect(page.locator('text=Add SAP Server').first()).toBeVisible();
+    await expect(page.locator('#server-type')).toBeVisible();
+    await expect(page.locator('#server-type')).toHaveValue('Sandbox');
+    await expect(page.locator('text=Must match an approved corporate allowlist pattern.')).toHaveCount(0);
 
     const header = page.locator('.sap-modal-header, .rx-modal-header').first();
     await expect(header).toBeVisible();
 
     const headerHeight = await header.evaluate((el) => el.clientHeight);
-    expect(headerHeight).toBeGreaterThanOrEqual(60);
+    expect(headerHeight).toBeGreaterThanOrEqual(56);
     expect(headerHeight).toBeLessThanOrEqual(64);
 
     const shotPath = path.join(ARTIFACT_DIR, `fix3-popup-header-${vp}.png`);

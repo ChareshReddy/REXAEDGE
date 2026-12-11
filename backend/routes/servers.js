@@ -125,14 +125,12 @@ router.post('/', requireAuth, async (req, res) => {
       return res.status(parsed.error.status).json({ error: parsed.error.message, code: parsed.error.code });
     }
 
-    const [allowlist, adminSettings] = await Promise.all([
-      supabaseService.getAllowlist(),
+    const [adminSettings] = await Promise.all([
       supabaseService.getAdminSettings()
     ]);
 
     const envCheck = await validateAllowlistAndConnection({
       body: req.body,
-      allowlist,
       adminSettings,
       targetHost: parsed.targetHost,
       effectiveRouter: parsed.effectiveRouter,
@@ -267,10 +265,9 @@ router.put('/:id', requireAuth, async (req, res) => {
       return res.status(parsed.error.status).json({ error: parsed.error.message, code: parsed.error.code });
     }
 
-    const allowlist = await supabaseService.getAllowlist();
     const envCheck = await validateAllowlistAndConnection({
       body: req.body,
-      allowlist,
+      existingEnvironment: access.server.environment,
       targetHost: parsed.targetHost,
       effectiveRouter: parsed.effectiveRouter,
       effectiveSysnr: parsed.effectiveSysnr,

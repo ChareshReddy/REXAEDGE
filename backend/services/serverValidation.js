@@ -308,11 +308,14 @@ export function validateServerInput(body = {}, { existing = null, existingServer
 }
 
 /**
- * Shared allowlist/SSRF validation + optional RFC connection-test verification.
+ * Shared host/router safety validation + optional RFC connection-test verification.
+ * The server type comes from the request (environment or type), else the
+ * server's current type when editing, else Sandbox.
  */
 export async function validateAllowlistAndConnection({
   body = {},
   allowlist = [],
+  existingEnvironment = null,
   adminSettings = {},
   targetHost,
   effectiveRouter,
@@ -346,9 +349,10 @@ export async function validateAllowlistAndConnection({
 
   let dbEnvironment;
   try {
-    dbEnvironment = normalizeEnvironmentForDb(validation.matchedType);
+    const requestedEnv = body.environment || body.type;
+    dbEnvironment = normalizeEnvironmentForDb(requestedEnv || existingEnvironment || 'Sandbox');
   } catch (err) {
-    return { error: { status: 400, message: err.message || 'Invalid server environment derived from allowlist.', code: 'INVALID_ENV' } };
+    return { error: { status: 400, message: err.message || 'Server type must be Sandbox, Development, QA, or Production.', code: 'INVALID_ENV' } };
   }
 
   if (requireConnectionTest && !adminSettings?.allow_untested_servers) {
@@ -461,8 +465,8 @@ export async function executeConnectionTest(req, res, { existingServer = null, a
   }
 
   try {
-    const allowlist = await supabaseService.getAllowlist();
-    const validation = await validateServerHost(testConfig, allowlist);
+    const validation = await validateServerHost(testConfig);
+    const serverType = mapDbEnvToUiType(testConfig.environment || testConfig.type);
 
     if (!validation.permitted) {
       if (serverId) {
@@ -513,7 +517,7 @@ export async function executeConnectionTest(req, res, { existingServer = null, a
         serverId: serverId || null,
         serverName: existingServer?.name || testConfig.name || null,
         ashost: validation.validatedIp,
-        matchedType: validation.matchedType,
+        serverType,
         durationMs
       },
       task: `Tested SAP server connection to ${validation.validatedIp}`,
@@ -525,23 +529,21 @@ export async function executeConnectionTest(req, res, { existingServer = null, a
       feature: 'servers',
       target: serverId || validation.validatedIp,
       status: 'success',
-      message: `Tested SAP connection (${validation.matchedType || 'Sandbox'})`,
+      message: `Tested SAP connection (${serverType})`,
       durationMs,
       details: {
         serverId: serverId || null,
         serverName: existingServer?.name || testConfig.name || null,
         ashost: validation.validatedIp,
-        matchedType: validation.matchedType
+        serverType
       }
     });
 
-    const allowlistType = validation.matchedType || 'Sandbox';
-
     return res.status(200).json({
       success: true,
-      message: `Connection test successful. Type: ${allowlistType}`,
-      type: allowlistType,
-      environment: allowlistType,
+      message: `Connection test successful. Type: ${serverType}`,
+      type: serverType,
+      environment: serverType,
       validatedIp: validation.validatedIp,
       responseTimeMs: durationMs
     });

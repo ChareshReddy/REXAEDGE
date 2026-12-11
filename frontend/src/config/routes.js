@@ -243,9 +243,9 @@ export const ROUTES = Object.freeze({
   },
   [ROUTE_IDS.ADMIN_ALLOWLIST]: {
     id: ROUTE_IDS.ADMIN_ALLOWLIST,
-    path: '/admin/allowlist',
-    title: 'Server Allowlist · System & User Management',
-    breadcrumb: 'Allowlist',
+    path: '/admin/settings',
+    title: 'Settings · System & User Management',
+    breadcrumb: 'Settings',
     access: 'admin',
     adminTab: 'allowlist',
     parent: ROUTE_IDS.ADMIN
@@ -331,7 +331,8 @@ export const LEGACY_REDIRECTS = Object.freeze({
   '/launchpad': '/home',
   '/admin': '/admin/users',
   '/admin/logs': '/admin/logs/audit',
-  '/admin/activity-logs': '/admin/logs/audit'
+  '/admin/activity-logs': '/admin/logs/audit',
+  '/admin/allowlist': '/admin/settings'
 });
 
 /**

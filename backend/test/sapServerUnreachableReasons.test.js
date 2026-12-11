@@ -209,15 +209,15 @@ async function run() {
     }
 
     // -------------------------------------------------------------------------
-    // 6. Host not permitted by allowlist -> HOST_NOT_ALLOWED
+    // 6. Forbidden internal host (cloud metadata) -> HOST_NOT_ALLOWED
     // -------------------------------------------------------------------------
-    console.log('6. Testing host not on allowlist...');
+    console.log('6. Testing forbidden internal host...');
     {
       const blockedHostServer = {
         id: `blocked-${Date.now()}`,
         name: 'Blocked Host Server',
         owner_id: testUserId,
-        ashost: '203.0.113.199', // Outside 10.0.0.0/8 and 192.168.0.0/16
+        ashost: '169.254.169.254', // Cloud metadata address is always blocked
         sysnr: '00',
         client: '100',
         sap_username: 'SAPUSER',
@@ -235,13 +235,13 @@ async function run() {
       assert.strictEqual(res.status, 200);
       assert.strictEqual(res.body?.connected, false);
       assert.strictEqual(res.body?.code, 'HOST_NOT_ALLOWED');
-      console.log('   ✓ Unallowlisted host returns connected: false, code: HOST_NOT_ALLOWED');
+      console.log('   ✓ Forbidden internal host returns connected: false, code: HOST_NOT_ALLOWED');
     }
 
     // -------------------------------------------------------------------------
-    // 7. Empty allowlist -> ALLOWLIST_EMPTY
+    // 7. No allowlist entries -> server is NOT blocked (allowlist removed)
     // -------------------------------------------------------------------------
-    console.log('7. Testing empty allowlist rejection...');
+    console.log('7. Testing that an empty allowlist no longer blocks a server...');
     {
       const prevServerAllowlist = inMemorySupabase.server_allowlist ? [...inMemorySupabase.server_allowlist] : [];
       const prevAllowlist = inMemorySupabase.allowlist ? [...inMemorySupabase.allowlist] : [];
@@ -269,9 +269,9 @@ async function run() {
         'x-sap-server-id': normalServer.id
       });
       assert.strictEqual(res.status, 200);
-      assert.strictEqual(res.body?.connected, false);
-      assert.strictEqual(res.body?.code, 'ALLOWLIST_EMPTY');
-      console.log('   ✓ Empty allowlist returns connected: false, code: ALLOWLIST_EMPTY');
+      assert.notStrictEqual(res.body?.code, 'ALLOWLIST_EMPTY');
+      assert.notStrictEqual(res.body?.code, 'HOST_NOT_ALLOWED');
+      console.log(`   ✓ Empty allowlist does not block the server (code: ${res.body?.code || 'none'})`);
 
       // Restore allowlist
       inMemorySupabase.server_allowlist = prevServerAllowlist;

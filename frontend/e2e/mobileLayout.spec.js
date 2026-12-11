@@ -48,7 +48,7 @@ test.describe('Phone layout', () => {
       '/home', '/products/bom', '/products/bom/create/single', '/products/bom/create/bulk',
       '/products/bom/copy/single', '/products/bom/copy/bulk', '/products/bom/change/single',
       '/products/bom/display', '/products/bom/validate', '/products/bom/delete',
-      '/my-servers', '/my-activity', '/admin/users', '/admin/servers', '/admin/allowlist', '/admin/logs/audit'
+      '/my-servers', '/my-activity', '/admin/users', '/admin/servers', '/admin/settings', '/admin/logs/audit'
     ];
     for (const url of pages) {
       await page.goto(url, { waitUntil: 'networkidle' });

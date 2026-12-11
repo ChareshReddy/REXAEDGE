@@ -259,11 +259,10 @@ export async function openRfcClient(customOverrides = {}, ClientClass = Client) 
     ? { ...customOverrides.server, ...customOverrides }
     : { ...customOverrides };
 
-  // Allowlist & Host Validation (connect strictly by validated IP; reject SNC or blocked host)
-  const allowlist = await supabaseService.getAllowlist();
-  if (process.env.USE_MOCK_SAP !== 'true' || (allowlist && allowlist.length > 0)) {
+  // Host validation (connect strictly by validated IP; reject SNC, loopback or metadata hosts)
+  if (process.env.USE_MOCK_SAP !== 'true') {
     const expectedIp = activeConfig.validated_ip || activeConfig.validatedIp || activeConfig.expectedIp;
-    const validation = await validateServerHost(activeConfig, allowlist || [], { expectedIp });
+    const validation = await validateServerHost(activeConfig, [], { expectedIp });
     if (!validation.permitted) {
       const err = new Error(validation.message);
       err.code = validation.code;
